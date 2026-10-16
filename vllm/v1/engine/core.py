@@ -1471,6 +1471,10 @@ class EngineCoreProc(EngineCore):
 
             parallel_config.data_parallel_index = dp_rank
             if data_parallel and vllm_config.model_config.is_moe:
+                if vllm_config.lwd_config is not None:
+                    raise NotImplementedError(
+                        "[LWD] MoE models with data parallelism are not supported"
+                    )
                 # Set data parallel rank for this engine process.
                 parallel_config.data_parallel_rank = dp_rank
                 engine_core = DPEngineCoreProc(*args, **kwargs)
@@ -1478,6 +1482,9 @@ class EngineCoreProc(EngineCore):
                 # Non-MoE DP ranks are completely independent, so treat like DP=1.
                 # Note that parallel_config.data_parallel_index will still reflect
                 # the original DP rank.
+                # LWD checks the global DP size against its topology, so read
+                # it before the reset.
+                lwd_dp_size = parallel_config.data_parallel_size
                 parallel_config.reconfigure_for_independent_dp_rank()
                 # Lwd prefill-only engine selection (edge/cloud): no-op
                 # unless lwd_config was explicitly provided (vanilla
@@ -1499,6 +1506,7 @@ class EngineCoreProc(EngineCore):
                         )
 
                         engine_cls = LwdCloudEngineCore
+                    kwargs["lwd_dp_size"] = lwd_dp_size
                 engine_core = engine_cls(*args, engine_index=dp_rank, **kwargs)
 
             assert engine_core is not None
