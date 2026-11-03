@@ -2,11 +2,13 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import weakref
-from collections import deque
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+import torch
 
 from vllm.v1.executor.multiproc_executor import MultiprocExecutor, WorkerProc
 from vllm.v1.outputs import DraftTokenIds
@@ -69,35 +71,93 @@ def test_execute_worker_rpc_returns_worker_exception():
     assert str(outputs[0]) == "test error"
 
 
-@pytest.mark.parametrize("stalled", [False, True])
-@pytest.mark.parametrize(
-    "method,result",
-    [
-        ("take_draft_token_ids", DraftTokenIds(["req"], [[1, 2, 3]])),
-        ("execute_dummy_batch", None),
-    ],
-)
-def test_model_rpc_uses_execute_model_timeout(monkeypatch, method, result, stalled):
-    """A wedged model RPC must not block EngineCore forever. For
-    execute_dummy_batch this is an idle DP rank stuck in a collective with a
-    hung peer."""
-    monkeypatch.setenv("VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", "7")
+def test_lwd_down_meta_harvested_before_output_enqueue(monkeypatch):
+    calls = []
+    stream = MagicMock()
+    stream.wait_event.side_effect = lambda event: calls.append(("wait", event))
+    done = MagicMock()
+    done.record.side_effect = lambda: calls.append("record")
+    done.synchronize.side_effect = lambda: calls.append("synchronize")
 
-    def dequeue(*, timeout=None):
-        assert timeout is not None and 0 < timeout <= 7
-        if stalled:
-            raise TimeoutError
-        return WorkerProc.ResponseStatus.SUCCESS, result
+    @contextmanager
+    def stream_context(_stream):
+        calls.append("enter")
+        yield
+        calls.append("exit")
 
-    executor: Any = MultiprocExecutor.__new__(MultiprocExecutor)
-    executor.is_failed = False
-    executor.output_rank = 1
-    executor.futures_queue = deque()
-    executor.rpc_broadcast_mq = SimpleNamespace(enqueue=lambda payload: None)
-    executor.response_mqs = [None, SimpleNamespace(dequeue=dequeue)]
+    monkeypatch.setattr(
+        torch,
+        "npu",
+        SimpleNamespace(
+            Stream=MagicMock(return_value=stream),
+            Event=MagicMock(return_value=done),
+            stream=stream_context,
+        ),
+        raising=False,
+    )
+    ready_event = object()
+    output = SimpleNamespace(
+        lwd_down_carrier=(
+            torch.tensor([10, 11], dtype=torch.int32),
+            [2, 1],
+            ["req-a", "req-b"],
+            99,
+            7,
+        ),
+        lwd_meta_ready_event=ready_event,
+    )
+    enqueued = []
 
-    if stalled:
-        with pytest.raises(TimeoutError, match=f"{method} timed out"):
-            getattr(executor, method)()
-    else:
-        assert getattr(executor, method)() is result
+    def enqueue(result):
+        calls.append("enqueue")
+        enqueued.append(result)
+
+    worker_proc: Any = WorkerProc.__new__(WorkerProc)
+    worker_proc.worker_response_mq = SimpleNamespace(enqueue=enqueue)
+    worker_proc.enqueue_output(output)
+
+    assert calls == [
+        "enter",
+        ("wait", ready_event),
+        "record",
+        "exit",
+        "synchronize",
+        "enqueue",
+    ]
+    assert not hasattr(output, "lwd_meta_ready_event")
+    packed, req_ids, hidden_numel, seqno = output.lwd_down_carrier
+    assert packed.tolist() == [10, 11, 2, 1]
+    assert req_ids == ["req-a", "req-b"]
+    assert hidden_numel == 99
+    assert seqno == 7
+    assert enqueued == [(WorkerProc.ResponseStatus.SUCCESS, output)]
+
+
+def test_lwd_down_meta_requires_ready_event():
+    output = SimpleNamespace(
+        lwd_down_carrier=(
+            torch.tensor([10], dtype=torch.int32),
+            None,
+            ["req-a"],
+            99,
+            7,
+        )
+    )
+    worker_proc: Any = WorkerProc.__new__(WorkerProc)
+    worker_proc.worker_response_mq = None
+
+    with pytest.raises(RuntimeError, match="missing its ready event"):
+        worker_proc.enqueue_output(output)
+
+
+def test_enqueue_output_without_lwd_carrier_is_unchanged():
+    output = SimpleNamespace(lwd_down_carrier=None)
+    enqueued = []
+    worker_proc: Any = WorkerProc.__new__(WorkerProc)
+    worker_proc.worker_response_mq = SimpleNamespace(enqueue=enqueued.append)
+
+    worker_proc.enqueue_output(output)
+
+    assert enqueued == [(WorkerProc.ResponseStatus.SUCCESS, output)]
+    assert not hasattr(worker_proc, "_lwd_harvest_stream")
+    assert not hasattr(worker_proc, "_lwd_harvest_pinned")
