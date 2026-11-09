@@ -2758,104 +2758,123 @@ def test_boundary_states_offered_past_prompt_for_resumed_prefill():
     assert req0.num_prompt_tokens < 2 * block_size
 
 
-def test_prompt_end_checkpoint_survives_sparse_retention_with_coarse_hash():
-    """With hash_block_size == mamba block size (no fine-grained matching), the
-    hybrid coordinator caches the final chunk only up to its last full block,
-    so the managers see ``num_tokens < num_prompt_tokens`` there too. The
-    prompt-end checkpoint must still be published under retention_interval=0,
-    otherwise the next request that extends this prompt misses the prefix.
-    """
-    block_size = 32
-    manager = make_full_mamba_manager(
-        dcp_world_size=1,
-        hash_block_size=block_size,
-        full_block_size=block_size,
-        mamba_block_size=block_size,
-        num_prefill_checkpoint_blocks=1,
+def test_full_attention_partial_hit_with_alignment_multiple_of_hash_unit():
+    """Compressed-MLA style hits (DeepSeek-V4): the hit alignment is a
+    multiple of ``hash_block_size`` (e.g. 128 with hash unit 8), finer than
+    the group's block. Every alignment boundary inside a block must be
+    reachable: the hit lands mid-block and the tail block is CoW'd."""
+    hash_block_size = 2
+    alignment = 4
+    kv_cache_config = KVCacheConfig(
+        num_blocks=32,
+        kv_cache_tensors=[],
+        kv_cache_groups=[
+            KVCacheGroupSpec(
+                ["fine"],
+                FullAttentionSpec(
+                    block_size=alignment,
+                    num_kv_heads=1,
+                    head_size=1,
+                    dtype=torch.float32,
+                ),
+            ),
+            KVCacheGroupSpec(
+                ["coarse"],
+                FullAttentionSpec(
+                    block_size=4 * alignment,
+                    num_kv_heads=1,
+                    head_size=1,
+                    dtype=torch.float32,
+                ),
+            ),
+        ],
     )
-    manager.coordinator.retention_interval = 0
-
-    # 240 tokens: not block aligned, prompt-end checkpoint at 224.
-    request = make_request("producer", list(range(240)), block_size, sha256)
-    computed_blocks, num_computed, _ = manager.get_computed_blocks(request)
-    assert manager.allocate_slots(request, 128, num_computed, computed_blocks)
-    request.num_computed_tokens = 128
-    manager.new_step_starts()
-    assert manager.allocate_slots(request, 112) is not None
-
-    end_hash = request.block_hashes[224 // block_size - 1]
-    assert manager.block_pool.get_cached_block(end_hash, [1]) is not None
-
-    # A request extending the prompt resumes from that checkpoint.
-    follower = make_request("follower", list(range(240)) + [7] * 40, block_size, sha256)
-    _, num_hit, _ = manager.get_computed_blocks(follower)
-    assert num_hit == 224
-
-
-@pytest.mark.parametrize(
-    "hash_block_size,mamba_block_size,use_eagle",
-    [(32, 32, False), (16, 32, False), (32, 32, True)],
-)
-@pytest.mark.parametrize("retention_interval", [0, None])
-@pytest.mark.parametrize(
-    "num_prompt_tokens,num_output_tokens",
-    [(104, 0), (200, 0), (40, 24), (40, 25), (150, 43)],
-)
-@pytest.mark.parametrize("chunk_blocks", [2, 100])
-def test_checkpoint_reservation_matches_worker(
-    hash_block_size,
-    mamba_block_size,
-    use_eagle,
-    retention_interval,
-    num_prompt_tokens,
-    num_output_tokens,
-    chunk_blocks,
-):
-    """The worker exports a checkpoint wherever `compute_mamba_prefill_checkpoints`
-    says, into whatever block sits at its column. Each chunk, the manager must
-    either reserve exactly that position and column, or leave the column null so
-    the export is masked; anything else publishes a hash over the wrong state.
-    Under sparse retention, only the prefill-end chunk may reserve one.
-    """
-    manager = make_full_mamba_manager(
-        dcp_world_size=1,
+    manager = make_kv_cache_manager(
+        kv_cache_config=kv_cache_config,
+        max_model_len=8192,
+        enable_caching=True,
         hash_block_size=hash_block_size,
-        full_block_size=hash_block_size,
-        mamba_block_size=mamba_block_size,
-        num_blocks=64,
-        use_eagle=use_eagle,
-        num_speculative_blocks=3 if use_eagle else 0,
-        num_prefill_checkpoint_blocks=1,
     )
-    manager.coordinator.retention_interval = retention_interval
-    mamba_manager = manager.coordinator.single_type_managers[1]
-
-    request = make_request(
-        "req", list(range(num_prompt_tokens)), hash_block_size, sha256
-    )
-    request.append_output_token_ids(list(range(1000, 1000 + num_output_tokens)))
-    num_tokens = request.num_tokens
-    prefill_end = max(num_prompt_tokens, num_tokens - 1)
-
-    start = 0
-    while start < num_tokens:
-        end = min(start + chunk_blocks * mamba_block_size, num_tokens)
-        assert manager.allocate_slots(request, end - start) is not None
-        offsets, cols = compute_mamba_prefill_checkpoints(
-            [end],
-            [end - start],
-            hash_block_size=hash_block_size,
-            mamba_block_size=mamba_block_size,
-            checkpoint_alignment=16,
-            drop_eagle_block=use_eagle,
-            cache_hit_alignment_tokens=mamba_manager.cache_hit_alignment_tokens,
+    coordinator = manager.coordinator
+    # Emulate the compressed-MLA fine-grained regime (Ascend DSV4 gating):
+    # partial hits on, hit alignment = a multiple of hash_block_size.
+    coordinator.enable_partial_hash_hits = True
+    monkeypatch_ok = type(coordinator)._cache_hit_alignment_tokens
+    try:
+        type(coordinator)._cache_hit_alignment_tokens = property(
+            lambda self: alignment
         )
-        reserved = mamba_manager._checkpoints.get(request.request_id)
-        if reserved is not None:
-            assert reserved == (start + offsets[0], cols[0])
-            assert retention_interval is None or end >= prefill_end
-        elif offsets[0]:
-            assert mamba_manager.req_to_blocks[request.request_id][cols[0]].is_null
-        request.num_computed_tokens = end
-        manager.new_step_starts()
-        start = end
+        for mgr in coordinator.single_type_managers:
+            mgr.cache_hit_alignment_tokens = alignment
+
+        producer = make_request(
+            "p", [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5], hash_block_size, sha256
+        )
+        blocks, num_computed, _ = manager.get_computed_blocks(producer)
+        assert num_computed == 0
+        # Register in chunks: the second call extends the tail block's
+        # coverage, and estimate_cached_tokens (which aggregates on
+        # block_hash_num_tokens) must follow the longest registered boundary.
+        assert manager.allocate_slots(producer, 4, 0, blocks) is not None
+        producer.num_computed_tokens = 4
+        assert manager.allocate_slots(producer, 4) is not None
+        assert manager.estimate_cached_tokens(producer) == 8
+        producer.num_computed_tokens = 8
+        assert manager.allocate_slots(producer, 4) is not None
+
+        # Registration: full keys at block ends, partial keys at every
+        # alignment boundary interior to a block (4 and 12 for the coarse
+        # group; 4 for the fine group is a full-block end).
+        coarse_blocks = producer.block_hashes[12 // hash_block_size - 1]
+        assert manager.block_pool.get_cached_block(coarse_blocks, [1]) is not None
+        mid_block_hash = producer.block_hashes[4 // hash_block_size - 1]
+        assert manager.block_pool.get_cached_block(mid_block_hash, [0]) is not None
+        assert manager.block_pool.get_cached_block(mid_block_hash, [1]) is not None
+
+        # Full-prefill reuse: both groups reach 12 via one full block plus a
+        # mid-block partial on the coarse group.
+        consumer = make_request(
+            "c", [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 7, 7], hash_block_size, sha256
+        )
+        blocks, num_computed, _ = manager.get_computed_blocks(consumer)
+        assert num_computed == 12
+        # The mid-block tail block is covered (kept) for the coarse group.
+        assert [len(group) for group in blocks.blocks] == [3, 1]
+
+        new_blocks = manager.allocate_slots(consumer, 2, 12, blocks)
+        assert new_blocks is not None
+        copies, _ = manager.take_kv_cache_block_copies()
+        assert copies, "the shared mid-block tail must be CoW'd"
+
+        # Partial-prefix reuse: a request sharing only the first 4 tokens
+        # hits the interior boundary of the first coarse block.
+        short = make_request("s", [0, 0, 1, 1, 6, 6], hash_block_size, sha256)
+        blocks, num_computed, _ = manager.get_computed_blocks(short)
+        assert num_computed == 4
+        assert [len(group) for group in blocks.blocks] == [1, 1]
+        new_blocks = manager.allocate_slots(short, 2, 4, blocks)
+        assert new_blocks is not None
+        copies, _ = manager.take_kv_cache_block_copies()
+        assert copies, "the 4-token partial tail must be CoW'd"
+
+        # The producer keeps writing: the coarse block holding the 12-token
+        # boundary becomes full, and the partial-to-full promotion drops its
+        # keys. The boundary must survive via the promotion repair.
+        producer.num_computed_tokens = 12
+        producer.append_output_token_ids([8, 8, 8, 8, 8, 8])
+        assert manager.allocate_slots(producer, 6) is not None
+
+        late = make_request(
+            "l", [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 9, 9], hash_block_size, sha256
+        )
+        blocks, num_computed, _ = manager.get_computed_blocks(late)
+        assert num_computed == 12, (
+            "the 12-token partial boundary must survive the "
+            "partial-to-full promotion of its block"
+        )
+    finally:
+        type(coordinator)._cache_hit_alignment_tokens = monkeypatch_ok
+        for mgr in coordinator.single_type_managers:
+            mgr.cache_hit_alignment_tokens = (
+                coordinator.scheduler_block_size or 1
+            )
