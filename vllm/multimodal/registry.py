@@ -77,57 +77,7 @@ class _ProcessorFactories(Generic[_I]):
 
 
 class MultiModalRegistry:
-    """
-    A registry that dispatches data processing according to the model.
-    """
-
-    def supports_multimodal_inputs(self, model_config: "ModelConfig") -> bool:
-        """
-        Checks if the model supports multimodal inputs.
-        Returns True if the model is multimodal with any non-zero supported
-        modalities, otherwise returns False, effectively running in
-        text-only mode.
-        """
-        if not model_config.is_multimodal_model:
-            return False
-
-        mm_config = model_config.get_multimodal_config()
-        if mm_config.mm_encoder_remote:
-            return False
-        try:
-            info = self._create_processing_info(model_config, tokenizer=None)
-        except ValueError:
-            # Speculative drafters for multimodal targets (e.g. Qwen3_5MTP,
-            # Exaone4_5_MTP, MiMoV2OmniMTP) declare `SupportsMultiModal` so
-            # that they can consume the embeddings merged by the target model,
-            # but they never run a multi-modal processor of their own. Running
-            # in text-only mode is the expected outcome for them, not a
-            # misconfiguration worth warning about.
-            if model_config.runner_type != "draft":
-                logger.warning_once(
-                    "Model %s is treated as multimodal but has no registered "
-                    "multimodal processor; running in text-only mode.",
-                    model_config.model,
-                )
-            return False
-
-        # Check if all supported modalities have limit == 0
-        if all(
-            mm_config.get_limit_per_prompt(modality) == 0
-            for modality in info.supported_mm_limits
-        ):
-            # If enable_mm_embeds is True, we still need MM infrastructure
-            # to process pre-computed embeddings even though encoder won't run
-            if mm_config.enable_mm_embeds:
-                return True
-
-            logger.info_once(
-                "All limits of multimodal modalities supported by the model "
-                "are set to 0, running in text-only mode."
-            )
-            return False
-
-        return True
+    """A registry that dispatches data processing according to the model."""
 
     def register_processor(
         self,

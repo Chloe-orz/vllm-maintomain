@@ -5,6 +5,10 @@ from collections.abc import Mapping
 from vllm.config import VllmConfig
 from vllm.logger import init_logger
 from vllm.model_executor.models.utils import lwd_role_of, lwd_skips_module
+from vllm.multimodal.cache import (
+    BaseMultiModalProcessorCache,
+    processor_only_cache_from_config,
+)
 from vllm.multimodal.inputs import MultiModalKwargsItem
 from vllm.multimodal.processing import BaseMultiModalProcessor
 from vllm.multimodal.registry import MultiModalRegistry
