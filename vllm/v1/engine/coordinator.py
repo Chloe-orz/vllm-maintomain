@@ -81,6 +81,7 @@ class DPCoordinator:
         parallel_config: ParallelConfig,
         enable_wave_coordination: bool = True,
         lwd_cloud_addr: str | None = None,
+        logging_config: LoggingConfig | None = None,
     ):
         dp_size = parallel_config.data_parallel_size
         assert dp_size > 1, "Coordinator only used for data parallel"

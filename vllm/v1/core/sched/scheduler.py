@@ -1183,9 +1183,8 @@ class Scheduler(SchedulerInterface):
                         request.num_prompt_tokens,
                         request.status,
                     )
-                    threshold = self.scheduler_config.long_prefill_token_threshold
-                    if 0 < threshold < num_new_tokens:
-                        num_new_tokens = threshold
+                    if 0 < long_prefill_token_threshold < num_new_tokens:
+                        num_new_tokens = long_prefill_token_threshold
 
                     # chunked prefill has to be enabled explicitly to allow
                     # pooling requests to be chunked
@@ -1363,10 +1362,6 @@ class Scheduler(SchedulerInterface):
                         request, num_new_local_computed_tokens
                     )
 
-                request = request_queue.pop_request()
-                # LWD: the first successful admission settles the prefix
-                # snapshot (pins released, snapshot retired).
-                self.kv_cache_manager.lwd_commit_allocation(request)
                 if load_kv_async:
                     # If loading async, allocate memory and put request
                     # into the WAITING_FOR_REMOTE_KV state.
@@ -1391,6 +1386,9 @@ class Scheduler(SchedulerInterface):
                     continue
 
                 request = request_queue.pop_request()
+                # LWD: the first successful admission settles the prefix
+                # snapshot (pins released, snapshot retired).
+                self.kv_cache_manager.lwd_commit_allocation(request)
                 self.deferred_waiting.discard(request)
                 self.running.append(request)
                 if num_external_computed_tokens > 0:

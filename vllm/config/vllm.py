@@ -1439,6 +1439,11 @@ class VllmConfig:
                 if self.model_config.multimodal_config is not None:
                     self.model_config.multimodal_config.skip_mm_profiling = True
                     self.model_config.multimodal_config.mm_encoder_remote = True
+        if self.model_config is not None and self.model_config.is_submodel_config:
+            # with_hf_config() view: the parent config was already validated,
+            # and this view's empty architecture list makes the model-dependent checks
+            # below unsafe (e.g. use_mla resolves the architecture registry).
+            return
 
         self._resolve_mm_encoder_only()
 

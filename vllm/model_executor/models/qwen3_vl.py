@@ -2017,6 +2017,7 @@ class Qwen3VLForConditionalGeneration(
                     config.vision_config,
                     norm_eps=getattr(config, "rms_norm_eps", 1e-6),
                     quant_config=quant_config,
+                    input_norm=build_mm_input_norm(self.model_config),
                     prefix=maybe_prefix(prefix, "visual"),
                 )
 

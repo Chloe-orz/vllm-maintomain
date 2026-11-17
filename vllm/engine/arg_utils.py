@@ -2224,6 +2224,9 @@ class EngineArgs:
             lwd_config = resolve_lwd_config(self.additional_config, api=lwd_api)
         else:
             lwd_api.validate_topology(None)
+        logging_config = self.create_logging_config()
+        configure_logging_if_needed(logging_config)
+
         current_platform.pre_register_and_update()
 
         device_config = DeviceConfig(device=cast(Device, current_platform.device_type))

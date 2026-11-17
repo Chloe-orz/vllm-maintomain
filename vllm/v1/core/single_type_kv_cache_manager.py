@@ -895,7 +895,15 @@ class FullAttentionManager(SingleTypeKVCacheManager):
         # prompt hash boundary is registered as a partial prefix-cache entry;
         # intermediate hash boundaries inside the same cache block are
         # intentionally skipped.
-        boundary_tokens = request.num_prompt_tokens // hash_block_size * hash_block_size
+
+        # A resend matches at most `prompt_len - 1` tokens, but EAGLE lookups
+        # read the whole prompt before dropping a hash unit.
+        token_limit = (
+            request.num_prompt_tokens
+            if self.use_eagle
+            else request.num_prompt_tokens - 1
+        )
+        boundary_tokens = token_limit // hash_block_size * hash_block_size
         if boundary_tokens == 0 or boundary_tokens > num_tokens:
             return
         if boundary_tokens % self.block_size == 0:
@@ -964,17 +972,6 @@ class FullAttentionManager(SingleTypeKVCacheManager):
 
         if top > watermark:
             self._partial_boundary_watermark[request.request_id] = top
-
-    def get_num_common_prefix_blocks(self, running_request_id: str) -> int:
-        blocks = self.req_to_blocks[running_request_id]
-        num_common_blocks = 0
-        for block in blocks:
-            if block.ref_cnt == len(self.req_to_blocks):
-                num_common_blocks += 1
-            else:
-                break
-        return num_common_blocks
-
 
 class RSWAManager(FullAttentionManager):
     """KV cache manager for Reference Sliding Window Attention (R-SWA).

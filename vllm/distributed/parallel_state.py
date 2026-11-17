@@ -1832,6 +1832,7 @@ def init_distributed_environment(
 
     config = get_current_vllm_config_or_none()
     enable_elastic_ep = config is not None and config.parallel_config.enable_elastic_ep
+    world_pg_store: Store | None = None
     if config is not None and config.lwd_config is not None:
         if not config.lwd_config.topology.is_host_comm:
             world_size, rank, distributed_init_method = _lwd_world_args(config, rank)

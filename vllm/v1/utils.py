@@ -227,21 +227,13 @@ class APIServerProcessManager:
                 SharedAdmissionStats.num_counters(self.client_count),
             )
 
-        for i, in_addr, out_addr in zip(
-            range(num_servers), input_addresses, output_addresses
-        ):
-            client_config: dict[str, Any] = {
-                "input_address": in_addr,
-                "output_address": out_addr,
-                "client_count": self.client_count,
-                "client_index": self.client_indices[i],
-            }
-            if admission_counters is not None:
-                client_config["mp_admission_counters"] = admission_counters
-            if stats_update_address is not None:
-                client_config["stats_update_address"] = stats_update_address
-            if tensor_queue is not None:
-                client_config["tensor_queue"] = tensor_queue
+        # Open connections per API server, to accept on the least loaded one;
+        # a server that has not started yet is never the least loaded.
+        api_server_loads = (
+            spawn_context.RawArray("i", [2**31 - 1] * num_servers)
+            if num_servers > 1
+            else None
+        )
 
         listeners = [*input_listeners, *output_listeners]
         self._listeners = listeners
@@ -255,8 +247,8 @@ class APIServerProcessManager:
                     "output_address": output_listener.address,
                     "input_listener": input_listener.socket,
                     "output_listener": output_listener.socket,
-                    "client_count": num_servers,
-                    "client_index": i,
+                    "client_count": self.client_count,
+                    "client_index": self.client_indices[i],
                 }
                 if api_server_loads is not None:
                     client_config["api_server_loads"] = api_server_loads

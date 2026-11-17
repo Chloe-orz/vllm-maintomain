@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import weakref
+from collections import deque
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 import torch
@@ -171,3 +171,37 @@ def test_enqueue_output_without_lwd_carrier_is_unchanged():
     assert enqueued == [(WorkerProc.ResponseStatus.SUCCESS, output)]
     assert not hasattr(worker_proc, "_lwd_harvest_stream")
     assert not hasattr(worker_proc, "_lwd_harvest_pinned_by_connection")
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+@pytest.mark.parametrize(
+    "method,result",
+    [
+        ("take_draft_token_ids", DraftTokenIds(["req"], [[1, 2, 3]])),
+        ("execute_dummy_batch", None),
+    ],
+)
+def test_model_rpc_uses_execute_model_timeout(monkeypatch, method, result, stalled):
+    """A wedged model RPC must not block EngineCore forever. For
+    execute_dummy_batch this is an idle DP rank stuck in a collective with a
+    hung peer."""
+    monkeypatch.setenv("VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", "7")
+
+    def dequeue(*, timeout=None):
+        assert timeout is not None and 0 < timeout <= 7
+        if stalled:
+            raise TimeoutError
+        return WorkerProc.ResponseStatus.SUCCESS, result
+
+    executor: Any = MultiprocExecutor.__new__(MultiprocExecutor)
+    executor.is_failed = False
+    executor.output_rank = 1
+    executor.futures_queue = deque()
+    executor.rpc_broadcast_mq = SimpleNamespace(enqueue=lambda payload: None)
+    executor.response_mqs = [None, SimpleNamespace(dequeue=dequeue)]
+
+    if stalled:
+        with pytest.raises(TimeoutError, match=f"{method} timed out"):
+            getattr(executor, method)()
+    else:
+        assert getattr(executor, method)() is result

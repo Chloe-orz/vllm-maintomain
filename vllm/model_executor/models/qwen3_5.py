@@ -522,6 +522,7 @@ class Qwen3_5ForConditionalGeneration(Qwen3VLForConditionalGeneration, IsHybrid)
                     config.vision_config,
                     norm_eps=getattr(config, "rms_norm_eps", 1e-6),
                     quant_config=quant_config,
+                    input_norm=build_mm_input_norm(self.model_config),
                     prefix=maybe_prefix(prefix, "visual"),
                 )
 
@@ -752,6 +753,7 @@ class Qwen3_5MoeForConditionalGeneration(
                     config.vision_config,
                     norm_eps=getattr(config, "rms_norm_eps", 1e-6),
                     quant_config=quant_config,
+                    input_norm=build_mm_input_norm(self.model_config),
                     prefix=maybe_prefix(prefix, "visual"),
                 )
 

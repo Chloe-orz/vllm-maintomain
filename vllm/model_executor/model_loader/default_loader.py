@@ -8,7 +8,7 @@ import os
 import time
 from collections.abc import Callable, Generator, Iterable
 from functools import partial
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import torch
 from torch import nn
@@ -282,7 +282,7 @@ class DefaultModelLoader(BaseModelLoader):
         return hf_folder, hf_weights_files, use_safetensors, index_file
 
     def _get_weights_iterator(
-        self, source: "Source", skip_name: Callable[[str], bool] | None = None
+        self, source: Source, skip_name: Callable[[str], bool] | None = None
     ) -> Generator[tuple[str, torch.Tensor], None, None]:
         """Get an iterator for the model weights based on the load format."""
         extra_config = self.load_config.model_loader_extra_config
