@@ -44,6 +44,9 @@ def test_shutdown_writes_counters_and_stopped_state(tmp_path):
     assert incident is not None
 
     payload = json.loads(incident.read_text())
+    rendered = incident.read_text()
+    assert rendered.startswith('{\n  "schema_version"')
+    assert rendered.endswith("\n")
     assert payload["reason"] == "TEST_FATAL"
     assert payload["session_id"]
     assert payload["threads"]["engine"]["state"] == "test"

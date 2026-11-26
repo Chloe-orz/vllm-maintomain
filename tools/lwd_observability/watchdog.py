@@ -394,7 +394,7 @@ def _save_session_history(
     temporary = destination.with_suffix(".tmp")
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(json.dumps(records), encoding="utf-8")
+        temporary.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
         temporary.replace(destination)
     except OSError as exc:
         logger.error("[LWD][obs] failed to persist peer sessions: %s", exc)
@@ -571,6 +571,79 @@ def _peer_timeout_s(state: Mapping[str, Any]) -> float:
     )
 
 
+def _discover_worker_states(
+    state: Mapping[str, Any], output_dir: Path
+) -> dict[int, tuple[dict[str, Any], Path]]:
+    """Return the newest valid local state and directory for each worker rank."""
+
+    workers: dict[int, tuple[dict[str, Any], Path]] = {}
+    pattern = f"{state.get('role')}-{state.get('instance_id')}-*/last_state.json"
+    engine_dp_indices = {
+        dp
+        for dp in state.get("dp_indices", [])
+        if not isinstance(dp, bool) and isinstance(dp, int)
+    }
+    for path in output_dir.parent.glob(pattern):
+        try:
+            worker = load_state(path)
+            if worker.get("role") != state.get("role") or worker.get(
+                "instance_id"
+            ) != state.get("instance_id"):
+                continue
+            worker_rank = worker.get("worker_rank")
+            if (
+                isinstance(worker_rank, bool)
+                or not isinstance(worker_rank, int)
+                or worker_rank < 0
+            ):
+                continue
+            worker_dp_indices = worker.get("dp_indices")
+            if (
+                not isinstance(worker_dp_indices, list)
+                or any(
+                    isinstance(dp, bool) or not isinstance(dp, int)
+                    for dp in worker_dp_indices
+                )
+                or not engine_dp_indices.intersection(worker_dp_indices)
+            ):
+                continue
+            wall_time_ns = _wall_time_ns(worker)
+            current = workers.get(worker_rank)
+            if current is None or wall_time_ns > _wall_time_ns(current[0]):
+                workers[worker_rank] = (worker, path.parent)
+        except (OSError, StateError) as exc:
+            logger.debug("[LWD][obs] ignoring invalid worker state %s: %s", path, exc)
+    return workers
+
+
+def _aggregate_state(
+    state: Mapping[str, Any],
+    workers: Mapping[int, tuple[Mapping[str, Any], Path]],
+) -> dict[str, Any]:
+    aggregate = dict(state)
+    aggregate["workers"] = [
+        {
+            "worker_rank": worker_rank,
+            "pid": worker.get("pid"),
+            "session_id": worker.get("session_id"),
+            "state": dict(worker),
+            "state_directory": str(state_directory),
+        }
+        for worker_rank, (worker, state_directory) in sorted(workers.items())
+    ]
+    return aggregate
+
+
+def _write_aggregate_state(output_dir: Path, aggregate: Mapping[str, Any]) -> None:
+    destination = output_dir / "aggregate_state.json"
+    temporary = destination.with_suffix(".tmp")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    temporary.write_text(
+        json.dumps(aggregate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    temporary.replace(destination)
+
+
 def run_watchdog(
     state_path: Path,
     output_dir: Path,
@@ -590,10 +663,81 @@ def run_watchdog(
     retention_s = 0.0
     try:
         while True:
+            aggregate_state: dict[str, Any] | None = None
+            dump_state: dict[str, Any] | None = None
+            missing_worker_dump = False
             try:
                 state = load_state(state_path)
-                report = analyze_state(state, timeout_s)
+                engine_report = analyze_state(state, timeout_s)
+                report = dict(engine_report)
                 last_valid_state = state
+                worker_states = _discover_worker_states(state, output_dir)
+                expected_worker_ranks = state.get("expected_worker_ranks", [])
+                if not isinstance(expected_worker_ranks, list) or any(
+                    isinstance(rank, bool) or not isinstance(rank, int) or rank < 0
+                    for rank in expected_worker_ranks
+                ):
+                    raise StateError("expected_worker_ranks must be a list of integers")
+                worker_heartbeat_timeouts = []
+                startup_age_s = (time.time_ns() - started_at_ns) / 1_000_000_000
+                for worker_rank in sorted(
+                    set(expected_worker_ranks).union(worker_states)
+                ):
+                    worker_entry = worker_states.get(worker_rank)
+                    if worker_entry is None:
+                        if startup_age_s >= startup_timeout_s:
+                            worker_heartbeat_timeouts.append(
+                                {
+                                    "worker_rank": worker_rank,
+                                    "status": "WATCHDOG_WORKER_STATE_MISSING",
+                                    "age_seconds": startup_age_s,
+                                }
+                            )
+                            missing_worker_dump = True
+                        continue
+                    worker, state_directory = worker_entry
+                    try:
+                        worker_report = analyze_state(worker)
+                    except StateError as exc:
+                        logger.debug(
+                            "[LWD][obs] ignoring invalid worker %s state: %s",
+                            worker_rank,
+                            exc,
+                        )
+                        del worker_states[worker_rank]
+                        if startup_age_s >= startup_timeout_s:
+                            worker_heartbeat_timeouts.append(
+                                {
+                                    "worker_rank": worker_rank,
+                                    "status": "WATCHDOG_WORKER_STATE_MISSING",
+                                    "age_seconds": startup_age_s,
+                                    "error": str(exc),
+                                }
+                            )
+                            missing_worker_dump = True
+                        continue
+                    if worker_report["status"] not in {
+                        "WATCHDOG_HEARTBEAT_TIMEOUT",
+                        "WATCHDOG_THREAD_HEARTBEAT_TIMEOUT",
+                    }:
+                        continue
+                    worker_heartbeat_timeouts.append(
+                        {
+                            **worker_report,
+                            "worker_rank": worker_rank,
+                            "pid": worker.get("pid"),
+                            "session_id": worker.get("session_id"),
+                            "state_directory": str(state_directory),
+                        }
+                    )
+                    if engine_report["status"] == "HEALTHY" and dump_state is None:
+                        dump_state = worker
+                if worker_heartbeat_timeouts:
+                    report["worker_heartbeat_timeouts"] = worker_heartbeat_timeouts
+                    if engine_report["status"] == "HEALTHY":
+                        report["status"] = "WATCHDOG_THREAD_HEARTBEAT_TIMEOUT"
+                aggregate_state = _aggregate_state(state, worker_states)
+                _write_aggregate_state(output_dir, aggregate_state)
                 if known_sessions is None:
                     known_sessions = _load_session_history(state, output_dir)
                 if server is None:
@@ -603,15 +747,18 @@ def run_watchdog(
                     peer_endpoints = state.get("peer_endpoints", [])
                     if not isinstance(peer_endpoints, list):
                         raise StateError("peer_endpoints must be a list")
-                    allowed_hosts = frozenset(
-                        endpoint["host"]
-                        for endpoint in [*endpoints, *peer_endpoints]
-                        if isinstance(endpoint, dict) and "host" in endpoint
-                    )
-                    server = PeerStateServer(
-                        state_path, endpoints, allowed_hosts=allowed_hosts
-                    )
-                    server.start()
+                    if endpoints:
+                        allowed_hosts = frozenset(
+                            endpoint["host"]
+                            for endpoint in [*endpoints, *peer_endpoints]
+                            if isinstance(endpoint, dict) and "host" in endpoint
+                        )
+                        server = PeerStateServer(
+                            output_dir / "aggregate_state.json",
+                            endpoints,
+                            allowed_hosts=allowed_hosts,
+                        )
+                        server.start()
             except FileNotFoundError:
                 load_timeout_s = max(
                     startup_timeout_s, timeout_s if timeout_s is not None else 0.0
@@ -656,7 +803,7 @@ def run_watchdog(
                     return
                 retention_s = _retention_s(collection_state, timeout_s)
                 local_evidence = (
-                    state
+                    aggregate_state
                     if valid_state
                     else {
                         "status": status,
@@ -673,9 +820,27 @@ def run_watchdog(
                     "WATCHDOG_HEARTBEAT_TIMEOUT",
                     "WATCHDOG_THREAD_HEARTBEAT_TIMEOUT",
                 }:
-                    incident["stack_dump"] = dump_process_stack(
-                        collection_state, output_dir
-                    )
+                    if dump_state is not None:
+                        incident["stack_dump"] = dump_process_stack(
+                            dump_state, output_dir
+                        )
+                    elif (
+                        valid_state
+                        and missing_worker_dump
+                        and engine_report["status"] == "HEALTHY"
+                    ):
+                        incident["stack_dump"] = (
+                            {
+                                "enabled": True,
+                                "error": "cannot dump a worker with no state file",
+                            }
+                            if collection_state.get("py_spy_enabled", False)
+                            else {"enabled": False}
+                        )
+                    else:
+                        incident["stack_dump"] = dump_process_stack(
+                            collection_state, output_dir
+                        )
                 peer_states = collect_peer_states(
                     collection_state.get("peer_endpoints", []),
                     _peer_timeout_s(collection_state),

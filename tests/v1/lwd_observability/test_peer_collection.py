@@ -14,6 +14,7 @@ from tools.lwd_observability.watchdog import (
     StateError,
     _load_session_history,
     _save_session_history,
+    _session_history_path,
     collect_peer_states,
     fetch_peer_state,
 )
@@ -139,6 +140,9 @@ class PeerCollectionTest(unittest.TestCase):
             known = _load_session_history(state, output_dir)
             self.assertEqual(len(known), 1)
             self.assertEqual(next(iter(known.values())), "old-session")
+            rendered = _session_history_path(state, output_dir).read_text()
+            self.assertTrue(rendered.startswith("[\n  {"))
+            self.assertTrue(rendered.endswith("\n"))
 
     def test_failed_peer_does_not_erase_session_history(self):
         with tempfile.TemporaryDirectory() as directory:

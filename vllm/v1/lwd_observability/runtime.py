@@ -39,6 +39,7 @@ class LwdObservability:
         self._startup_timeout_s = 1800.0
         self._worker_rank: int | None = None
         self._dp_indices: list[int] = []
+        self._expected_worker_ranks: list[int] = []
         self._local_endpoints: list[dict[str, Any]] = []
         self._peer_endpoints: list[dict[str, Any]] = []
         self._counters = LwdPeerCounters()
@@ -47,6 +48,7 @@ class LwdObservability:
         self._requested_incidents: queue.Queue[str] = queue.Queue()
         self._state_dirty = threading.Event()
         self._monitor_thread: threading.Thread | None = None
+        self._watchdog_enabled = True
         self._watchdog_process: subprocess.Popen | None = None
         self._stop = threading.Event()
         self._stopping = False
@@ -68,6 +70,7 @@ class LwdObservability:
         connections: tuple[LwdDPConnection, ...] = (),
         worker_rank: int | None = None,
         startup_timeout_s: float = 1800.0,
+        watchdog_enabled: bool = True,
     ) -> None:
         self.shutdown()
         self._config = config
@@ -76,6 +79,7 @@ class LwdObservability:
         self._session_id = uuid.uuid4().hex
         self._startup_timeout_s = startup_timeout_s
         self._worker_rank = worker_rank
+        self._watchdog_enabled = watchdog_enabled
         self._dp_indices = sorted(
             {connection.connection_id.dp_idx for connection in connections}
         )
@@ -84,6 +88,9 @@ class LwdObservability:
         self._local_endpoints, self._peer_endpoints = self._build_endpoints(
             connections, role, instance_id, worker_rank
         )
+        self._expected_worker_ranks = self._expected_workers(connections, role)
+        if not watchdog_enabled:
+            self._local_endpoints = []
         if not config.enabled:
             return
         process_dir = (
@@ -114,6 +121,16 @@ class LwdObservability:
             process_dir,
         )
 
+    def _expected_workers(
+        self, connections: tuple[LwdDPConnection, ...], role: str
+    ) -> list[int]:
+        ranks: set[int] = set()
+        for connection in connections:
+            local_dp = connection.edge if role == "edge" else connection.cloud
+            count = len(local_dp.ranks) if local_dp.ranks else local_dp.worker_count
+            ranks.update(range(max(1, count)))
+        return sorted(ranks)
+
     def _build_endpoints(
         self,
         connections: tuple[LwdDPConnection, ...],
@@ -134,16 +151,17 @@ class LwdObservability:
                 if role == "edge"
                 else connection.connection_id.edge_id
             )
-            peer_worker_count = (
-                len(peer_dp.ranks) if peer_dp.ranks else peer_dp.worker_count
+            local_dp = connection.edge if role == "edge" else connection.cloud
+            peer_dp = connection.cloud if role == "edge" else connection.edge
+            peer_role = "cloud" if role == "edge" else "edge"
+            peer_instance = (
+                connection.connection_id.cloud_id
+                if role == "edge"
+                else connection.connection_id.edge_id
             )
             candidates = [
                 (role, instance_id, local_dp, worker_rank, local, seen_local),
                 (peer_role, peer_instance, peer_dp, None, peers, set()),
-                *(
-                    (peer_role, peer_instance, peer_dp, rank, peers, set())
-                    for rank in range(max(1, peer_worker_count))
-                ),
             ]
             for endpoint_role, endpoint_id, dp, rank, destination, seen in candidates:
                 endpoint = self._endpoint(
@@ -279,6 +297,8 @@ class LwdObservability:
         return destination
 
     def _start_watchdog(self) -> None:
+        if not self._watchdog_enabled:
+            return
         assert self._snapshot_dir is not None
         script = (
             Path(__file__).resolve().parents[3]
@@ -383,6 +403,7 @@ class LwdObservability:
             "instance_id": self._instance_id,
             "worker_rank": self._worker_rank,
             "dp_indices": self._dp_indices,
+            "expected_worker_ranks": self._expected_worker_ranks,
             "host": socket.gethostname(),
             "pid": os.getpid(),
             "threads": threads,
@@ -393,7 +414,8 @@ class LwdObservability:
         temporary = destination.with_suffix(".tmp")
         try:
             temporary.write_text(
-                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
             )
             temporary.replace(destination)
         except OSError as exc:
