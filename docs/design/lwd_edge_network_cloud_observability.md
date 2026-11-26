@@ -263,6 +263,8 @@ SIGTERM/SIGINT 继续走原生 shutdown，不重复覆盖信号处理器。
 
 incident 示例：
 
+所有 incident、`last_state.json`、`aggregate_state.json` 和 session 历史文件统一使用 `indent=2` 的 pretty JSON，并保留文件末尾换行，便于人工阅读、比较版本差异和定位具体字段。
+
 ```json
 {
   "schema_version": 1,
@@ -305,6 +307,14 @@ incident 示例：
 ## 5. 周期最后状态
 
 每个开启诊断的进程维护：
+
+```text
+<snapshot_directory>/<role>-<instance>-<pid>/last_state.json
+```
+
+worker 不再启动 watchdog。EngineCore watchdog 定期发现本机同 role、同 instance、同 DP 的 worker 文件，并生成 `aggregate_state.json`，其中包含 engine 和当前所有 worker 的状态。worker 重启后的新 PID 文件按 `worker_rank` 选择最新 wall_time，旧 PID 文件不会覆盖新状态。
+
+对端只读接口提供的是 EngineCore 的 `aggregate_state.json`，因此不需要访问 worker 地址或 worker 自己的 HTTP 服务。
 
 ```text
 <snapshot_directory>/<role>-<instance>-<pid>/last_state.json
@@ -386,7 +396,7 @@ state
 
 ## 7. 常驻只读 watchdog
 
-`observability.enabled=true` 时，runtime 自动启动一个独立的 watchdog 子进程，不需要手动调用：
+`observability.enabled=true` 时，**仅 EngineCore runtime 自动启动一个独立的 watchdog 子进程**；worker 不启动 watchdog，也不需要手动调用：
 
 ```text
 engine/worker 周期写 last_state.json
@@ -404,12 +414,13 @@ watchdog 与目标进程分离，目标进程 native 挂死或被 SIGKILL 后仍
 | --- | --- |
 | `HEALTHY` | 状态文件及周期线程心跳未超期，不产生报告文件 |
 | `WATCHDOG_HEARTBEAT_TIMEOUT` | 状态文件本身超期未更新 |
-| `WATCHDOG_THREAD_HEARTBEAT_TIMEOUT` | 文件仍更新，但至少一个周期线程心跳超期 |
+| `WATCHDOG_THREAD_HEARTBEAT_TIMEOUT` | 文件仍更新，但至少一个周期线程或 worker 心跳超期 |
+| `WATCHDOG_WORKER_STATE_MISSING` | 启动宽限期后仍缺少预期 worker 文件 |
 | `WATCHDOG_STATE_MISSING` | 启动后超过阈值仍没有状态文件 |
 | `WATCHDOG_STATE_ERROR` | 状态文件无法读取或格式非法 |
 | `PROCESS_STOPPED` | 最后状态明确为正常停止 |
 
-异常报告包含状态年龄、超期线程和最后计数，并明确标注 stale last state 的语义。线程时间戳使用宿主机 monotonic clock，因此 watchdog 读取同机状态文件。
+异常报告包含状态年龄、超期线程和最后计数，并明确标注 stale last state 的语义。线程时间戳使用宿主机 monotonic clock，因此 watchdog 读取同机状态文件。worker 异常时通过 `worker_heartbeat_timeouts` 记录 rank、PID、session、状态目录和错误原因；engine 健康但 worker 异常时，py-spy 目标为异常 worker PID，而不是 engine PID。
 
 ### 7.1 watchdog 运行和报告写入逻辑
 
@@ -477,77 +488,65 @@ py-spy-<wall_time_ns>.txt
 
 ### 7.3 边云进程与 watchdog 的关系
 
-每个启用的 engine/worker 进程内部有一个状态线程，进程外部有一个独立 watchdog 子进程。边云业务链路与监控链路相互独立，监控数据不经过边云控制面或数据面。
+采用**文件聚合**：worker 只维护自己的状态线程和 `last_state.json`，不启动 watchdog 子进程，也不提供 HTTP 监听。每个 EngineCore 只启动一个 watchdog，统一发现并聚合本机 worker 文件。边云业务链路与监控链路相互独立。
 
 ```mermaid
 flowchart TB
     subgraph EDGE["边侧"]
-        subgraph EE["Edge Engine 进程"]
-            EER["LwdObservability<br/>计数 + 线程状态"]
-            EEM["状态线程<br/>周期写状态 / 处理 fatal 队列"]
-            EER --> EEM
-        end
-
-        subgraph EW["Edge Worker 进程"]
-            EWR["LwdObservability<br/>计数 + 线程状态"]
-            EWM["状态线程<br/>周期写状态 / 处理 fatal 队列"]
+        subgraph EW["Edge Worker 进程（每个 rank 一个进程）"]
+            EWR["计数 + 心跳 + fatal"]
+            EWM["状态线程"]
             EWR --> EWM
         end
-
-        EEF["edge-0-&lt;engine-pid&gt;/last_state.json"]
         EWF["edge-0-&lt;worker-pid&gt;/last_state.json"]
-        EEW["独立 watchdog 子进程"]
-        EWW["独立 watchdog 子进程"]
-
-        EEM -->|seqno推进/10秒保活| EEF
         EWM -->|seqno推进/10秒保活| EWF
-        EEF -->|每秒只读检查| EEW
-        EWF -->|每秒只读检查| EWW
-        EEW -->|异常报告/联合采集后有限保留退出| EEO["watchdog-*.json<br/>watchdog.log"]
-        EWW -->|异常报告/联合采集后有限保留退出| EWO["watchdog-*.json<br/>watchdog.log"]
+
+        subgraph EE["Edge EngineCore 进程"]
+            EER["控制面计数 + engine 状态"]
+            EEM["状态线程"]
+            EER --> EEM
+        end
+        EEF["edge-0-&lt;engine-pid&gt;/last_state.json"]
+        EEM --> EEF
+        EEW["唯一 watchdog 子进程"]
+        EEF --> EEW
+        EWF -->|本机文件发现与聚合| EEW
+        EEW --> EEA["aggregate_state.json<br/>engine + 全部 worker"]
+        EEW -->|异常报告/联合采集后有限保留退出| EEO["watchdog-*.json<br/>peer-incident-*.json"]
     end
 
     subgraph CLOUD["云侧"]
-        subgraph CE["Cloud DP0 Engine 进程"]
-            CER["LwdObservability<br/>计数 + 线程状态"]
-            CEM["状态线程<br/>周期写状态 / 处理 fatal 队列"]
-            CER --> CEM
-        end
-
-        subgraph CW["Cloud DP0 Worker 进程"]
-            CWR["LwdObservability<br/>计数 + 线程状态"]
-            CWM["状态线程<br/>周期写状态 / 处理 fatal 队列"]
+        subgraph CW["Cloud DP0 Worker 进程（每个 rank 一个进程）"]
+            CWR["数据面计数 + 心跳 + fatal"]
+            CWM["状态线程"]
             CWR --> CWM
         end
-
-        CEF["cloud-0-&lt;engine-pid&gt;/last_state.json"]
         CWF["cloud-0-&lt;worker-pid&gt;/last_state.json"]
-        CEW["独立 watchdog 子进程"]
-        CWW["独立 watchdog 子进程"]
-
-        CEM -->|seqno推进/10秒保活| CEF
         CWM -->|seqno推进/10秒保活| CWF
-        CEF -->|每秒只读检查| CEW
-        CWF -->|每秒只读检查| CWW
-        CEW -->|异常报告/联合采集后有限保留退出| CEO["watchdog-*.json<br/>watchdog.log"]
-        CWW -->|异常报告/联合采集后有限保留退出| CWO["watchdog-*.json<br/>watchdog.log"]
+
+        subgraph CE["Cloud DP0 EngineCore 进程"]
+            CER["控制面计数 + engine 状态"]
+            CEM["状态线程"]
+            CER --> CEM
+        end
+        CEF["cloud-0-&lt;engine-pid&gt;/last_state.json"]
+        CEM --> CEF
+        CEW["唯一 watchdog 子进程"]
+        CEF --> CEW
+        CWF -->|本机文件发现与聚合| CEW
+        CEW --> CEA["aggregate_state.json<br/>engine + 全部 worker"]
+        CEW -->|异常报告/联合采集后有限保留退出| CEO["watchdog-*.json<br/>peer-incident-*.json"]
     end
 
     EE <-->|控制面<br/>Range / C2E| CE
     EW <-->|数据面<br/>UP / DOWN Transfer| CW
 ```
 
-图中每套进程都包含：
+worker 的计数、心跳、seqno 和 fatal 仍逐进程保存，不会丢失；只是不再为每个 worker 创建 watchdog 和监听端口。EngineCore watchdog 将 engine 与 worker 状态汇总到 `aggregate_state.json`，对端只访问 EngineCore。云侧一个 DP 有多个 TP worker 时，也只保留一个 EngineCore watchdog，因此 16 个 worker 不会新增 16 个 watchdog。
 
-- 本进程内存中的计数和线程状态；
-- 一个负责周期状态和 fatal 队列的状态线程；
-- 一个独立 `last_state.json`；
-- 一个独立 watchdog 子进程；
-- 独立的 watchdog 报告和日志。
+Sidecar daemon 当前没有独立 watchdog runtime，其异常通过 engine 端 `UCX_DAEMON_FAILURE` incident 和 daemon 日志体现。
 
-云侧一个 DP 如果有 engine 和多个 TP worker，则每个进程都有独立的状态文件和 watchdog，不按云实例共享。Sidecar daemon 当前没有独立 watchdog runtime，其异常通过 engine 端 `UCX_DAEMON_FAILURE` incident 和 daemon 日志体现。
-
-**上图表示各进程独立的状态监控；第 8 章的只读接口和按需并发收集在这些独立 watchdog 之间进行。**
+**上图表示文件聚合关系；第 8 章的只读接口和按需并发收集只在 EngineCore watchdog 之间进行。**
 
 ## 8. 对端状态按需收集
 
@@ -584,7 +583,7 @@ cloud1 挂死
 | 一个 edge 实例 | 与该 edge 相连的所有 cloud DP 的 engine/worker 状态 |
 | 一个 cloud 实例 | 与该 cloud 相连的所有 edge 实例及其相关 worker 状态 |
 | 一个 cloud DP | 仅与该 DP 存在连接的 edge 实例及相关 worker 状态 |
-| 一个 TP worker | 与该 worker 同 DP 的所有对端状态，用于补充 TP 视角 |
+| 一个 TP worker | EngineCore watchdog 发现该 rank 的状态文件异常并触发聚合，对端仍只访问 EngineCore |
 
 例如 cloud1 连接 edge0、edge1、edge2，则三个边侧全部收集，不能只选择其中一个。每个对端无论成功或失败都必须留下结果，避免“缺失的那个边恰好是关键证据”。
 
@@ -592,7 +591,7 @@ DP 计数可判断异常来自哪条边云连接，但不能直接证明具体�
 
 ### 8.3 watchdog 只读接口
 
-每个 watchdog 进程提供只读接口，不经过 engine/worker：
+每个 EngineCore watchdog 提供只读接口，不经过 engine/worker 业务线程：
 
 ```text
 GET /lwd/observability/v1/last_state
@@ -611,27 +610,25 @@ GET /lwd/observability/v1/last_state
 
 ### 8.4 对端地址发现
 
-对端 worker 数量不使用本机 TP 数推导，而是读取**对端 DP 自己的配置**：
+对端只暴露 EngineCore watchdog 地址，不再为每个 TP worker 派生端口。`dp.worker_count` 用于 EngineCore 在本机发现应存在的 worker 文件：
 
-- `dp.worker_count`：Host 模式下该 DP 的 TP worker 数，默认 1，TP>1 时必须按实际配置；
+- Host 模式下该 DP 的 TP worker 数，默认 1，TP>1 时必须按实际配置；
 - Device 模式优先使用 `dp.ranks` 的长度。
 
-这样 edge TP=1、cloud TP=4 时，edge watchdog 也会展开 cloud 的全部 4 个 worker，不会漏采集或访问不存在的 rank。
+因此 edge TP=1、cloud TP=4 时，对端仍只需访问 cloud EngineCore，由它返回 engine 和 4 个 worker 的聚合状态，而不是访问 4 个独立端口。
 
-为了兼容 engine 和 TP worker，watchdog 地址由 DP 的 `addr` 和端口配置派生：
+端口规则：
 
-- `dp.peer_state_port`：engine watchdog 的显式基础端口。**边侧没有 `ctrl_port`，需要云挂收集边侧时必须配置该字段**；
-- 云侧未配置 `peer_state_port` 时，可继续按 `ctrl_port + port_stride` 派生 engine 地址；
-- TP rank N worker 在 engine 基础端口上再增加 `port_stride × (N + 1)`。
-
-云侧原有派生规则等价于 `ctrl_port + port_stride × (rank + 2)`。显式 `peer_state_port` 优先于 `ctrl_port` 派生，避免边侧无 `ctrl_port` 导致对端列表为空。
+- `dp.peer_state_port`：EngineCore watchdog 的显式基础端口。**边侧没有 `ctrl_port`，需要云挂收集边侧时必须配置该字段**；
+- 云侧未配置 `peer_state_port` 时，可继续按 `ctrl_port + port_stride` 派生 EngineCore 地址；
+- worker 不监听端口，不需要 rank 端口偏移。
 
 ```text
 engine watchdog port       = ctrl_port + port_stride
 TP rank N worker watchdog = ctrl_port + port_stride × (N + 2)
 ```
 
-`port_stride` 默认 1000，可在 topology 的 `observability` 中配置。engine 使用一份偏移，worker 使用不同偏移，避免同 DP engine 与 worker、同主机不同 DP 的端口冲突。
+`port_stride` 默认 1000，仅用于未显式配置 `peer_state_port` 时的 EngineCore 端口派生。
 
 Host 模式 TP>1 示例：
 
@@ -646,12 +643,12 @@ clouds:
       - {dp_idx: 0, addr: 10.0.0.2, ctrl_port: 6000, data_port: 7000, worker_count: 4}
 ```
 
-一个进程持有多个 DP 连接时，watchdog 可在多个 DP 地址上提供同一个 `last_state.json`；对端仍按自己连接的 DP 地址读取。
+一个 EngineCore 持有多个 DP 连接时，watchdog 可在多个 DP 地址上提供同一个 `aggregate_state.json`；对端仍按自己连接的 DP 地址读取。
 
 启动时校验：
 
 - 派生端口必须在 1—65535；
-- 同一地址上的 engine/worker 端口不得重复；
+- 同一地址上的 EngineCore 端口不得重复；
 - `ctrl_port` 缺失或地址不可 bind 时只降级对端收集，不影响本端计数、遗言和 watchdog；
 - 对端 session 不可用时返回采集失败，不回退到业务端口猜测服务。
 
@@ -682,12 +679,13 @@ sequenceDiagram
 
 执行步骤：
 
-1. 先保存本端 incident，确保即使对端全部不可达也有本端证据。
-2. 展开所有相关对端，建立 peer 列表。
-3. 使用有界线程池并发请求，建议最多 8 个并发。
-4. 每个对端使用独立连接和读取超时，初始建议 2 秒。
-5. 校验对端角色、实例、DP、session 和 schema，并记录 `session_status=untracked|stable|changed`；有历史 session 时，变化的对端使用 `collection_status=session_changed`，不标成普通 ok。
-6. 将全部结果写成一份联合 incident，并按 role/instance、DP、worker 持久化对端 session，供 watchdog 重启后的变化检测使用。
+1. 发现本机同 role、同 instance、同 DP 的 worker 文件，按 rank 选择最新 PID，并原子生成 `aggregate_state.json`。
+2. 先保存本端 incident，确保即使对端全部不可达也有本端证据。
+3. 展开所有相关对端 EngineCore，建立 peer 列表。
+4. 使用有界线程池并发请求，建议最多 8 个并发。
+5. 每个对端使用独立连接和读取超时，初始建议 2 秒。
+6. 校验对端角色、实例、DP、session 和 schema，并记录 `session_status=untracked|stable|changed`；有历史 session 时，变化的对端使用 `collection_status=session_changed`，不标成普通 ok。
+7. 将全部结果写成一份联合 incident，并按 role/instance、DP、worker 持久化对端 session，供 watchdog 重启后的变化检测使用。
 
 ### 8.6 联合 incident 格式
 
@@ -699,7 +697,16 @@ sequenceDiagram
     "role": "cloud",
     "instance_id": 1,
     "process_state": "running",
-    "counters": []
+    "counters": [],
+    "workers": [
+      {
+        "worker_rank": 0,
+        "pid": 23501,
+        "session_id": "worker-session",
+        "state": {"counters": []},
+        "state_directory": "/var/log/vllm/lwd-incidents/cloud-1-23501"
+      }
+    ]
   },
   "stack_dump": {
     "enabled": true,
@@ -764,17 +771,19 @@ sequenceDiagram
 
 ### 8.9 实现拆分与验收
 
-实现分为三部分：
+实现分为四部分：
 
-1. `PeerStateServer`：只读接口、地址绑定、来源限制和服务清理。
-2. `fetch_peer_state` / `collect_peer_states`：有界并发、超时和响应校验。
-3. `run_watchdog`：本端报告、联合 incident、异常后服务保留和正常退出。
+1. `_discover_worker_states` / `_aggregate_state`：发现本机 worker、按 rank 去重并生成聚合状态。
+2. `PeerStateServer`：只读接口、地址绑定、来源限制和服务清理。
+3. `fetch_peer_state` / `collect_peer_states`：有界并发、超时和响应校验。
+4. `run_watchdog`：本端报告、worker 异常升级、联合 incident、异常后服务保留和正常退出。
 
 验收至少覆盖：
 
 - cloud 挂死时收集所有相连 edge，而不是只收集一个；
 - edge 挂死时收集所有相关 cloud DP；
-- 多 DP、TP worker 的端口不冲突；
+- 多 DP 的 EngineCore 端口不冲突，worker 不监听端口；
+- 多 worker 文件按 rank 选择最新 PID，worker 重启不会混入旧状态；
 - 一个对端超时不会阻塞其他对端；
 - 全部对端失败仍保留本端 incident；
 - session 变化不会误比较；
@@ -821,7 +830,8 @@ sequenceDiagram
 ## 11. 验收重点
 
 1. 默认关闭无目录、计数器、后台线程和 watchdog 子进程，默认挂死阈值为 600 秒。
-2. 每对端、每方向计数独立，Future 重复查询不重复计数。
+2. worker 只写状态文件，只有 EngineCore 启动 watchdog，16 个 worker 不产生 16 个 watchdog 或监听端口。
+3. 每对端、每方向计数独立，Future 重复查询不重复计数。
 3. 正常 shutdown、可控 fatal 和未捕获 Python 异常有遗言，异常 hook 在 shutdown 后恢复。
 4. stopped 状态不被 watchdog 误报为挂死，正常 shutdown 回收 watchdog。
 5. 开启后无需手动调用即可自动生成 watchdog 异常报告。

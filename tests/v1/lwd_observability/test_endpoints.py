@@ -31,11 +31,10 @@ def test_worker_endpoints_include_all_peer_ranks_and_dedup_local():
     assert len(local) == 1
     assert local[0]["port"] == 9000
     assert local[0]["worker_rank"] == 2
-    assert len(peers) == 4
+    assert len(peers) == 1
     assert peers[0]["worker_rank"] is None
     assert peers[0]["port"] == 7000
-    assert [item["port"] for item in peers[1:]] == [8000, 9000, 10000]
-    assert all(item["instance_id"] == 1 for item in peers)
+    assert peers[0]["instance_id"] == 1
 
 
 def test_worker_identity_is_persisted_in_last_state(tmp_path):
@@ -64,7 +63,7 @@ def test_edge_peer_state_port_enables_cloud_to_collect_edges():
     )
     local, peers = runtime._build_endpoints((connection,), "cloud", 1, worker_rank=None)
     assert local[0]["port"] == 7000
-    assert [item["port"] for item in peers] == [5000, 6000]
+    assert [item["port"] for item in peers] == [5000]
     assert local[0]["host"] == "10.0.0.2"
 
 

@@ -173,7 +173,9 @@ class ResidentWatchdogTest(unittest.TestCase):
                     self.assertTrue(thread.is_alive())
                     self.assertEqual(len(created_servers), 1)
                     local = created_servers[0].bound_endpoints[0]
-                    self.assertEqual(fetch_peer_state(local, 0.2), value)
+                    self.assertEqual(
+                        fetch_peer_state(local, 0.2), dict(value, workers=[])
+                    )
                     thread.join(timeout=3)
 
                 self.assertFalse(thread.is_alive())
@@ -184,7 +186,7 @@ class ResidentWatchdogTest(unittest.TestCase):
                 incident = json.loads(incident_path.read_text(encoding="utf-8"))
                 self.assertEqual(incident["event"], "PEER_STATE_COLLECTION")
                 self.assertEqual(incident["trigger"], "WATCHDOG_HEARTBEAT_TIMEOUT")
-                self.assertEqual(incident["local_state"], value)
+                self.assertEqual(incident["local_state"], dict(value, workers=[]))
                 self.assertEqual(incident["stack_dump"], {"enabled": False})
                 self.assertEqual(len(incident["peer_states"]), 1)
                 self.assertEqual(incident["peer_states"][0]["collection_status"], "ok")
