@@ -107,6 +107,9 @@ class LwdObservability:
             return
         self._snapshot_dir = process_dir
         self._enabled = True
+        self._counters.initialize(
+            connection.connection_id for connection in connections
+        )
         self._install_exception_hooks()
         self._write_last_state()
         self._start_watchdog()
