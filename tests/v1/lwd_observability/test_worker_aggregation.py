@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from tools.lwd_observability.watchdog import (
     PeerStateServer,
+    _discover_worker_states,
     fetch_peer_state,
     run_watchdog,
 )
@@ -67,6 +68,23 @@ def read_report(root, prefix):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def test_worker_discovery_ignores_previous_engine_session(tmp_path):
+    engine = engine_state()
+    engine["session_started_wall_time_ns"] = 100
+    engine_path = write_state(tmp_path, engine)
+    write_state(tmp_path, worker_state(0, 200, wall_time_ns=99))
+    assert _discover_worker_states(engine, engine_path.parent) == {}
+
+    current = worker_state(0, 201, wall_time_ns=101)
+    current_path = write_state(tmp_path, current)
+
+    workers = _discover_worker_states(engine, engine_path.parent)
+
+    assert set(workers) == {0}
+    assert workers[0][0]["pid"] == 201
+    assert workers[0][1] == current_path.parent
+
+
 def test_aggregate_keeps_only_newest_pid_per_worker_rank(tmp_path):
     engine = engine_state("stopped")
     engine_path = write_state(tmp_path, engine)
@@ -92,8 +110,9 @@ def test_aggregate_keeps_only_newest_pid_per_worker_rank(tmp_path):
     assert not list(engine_path.parent.glob("aggregate_state.tmp"))
 
 
-def test_stale_worker_escalates_alert_and_selects_worker_dump(tmp_path):
+def test_stale_worker_dumps_engine_and_every_worker(tmp_path):
     engine = engine_state()
+    engine["py_spy_enabled"] = True
     engine_path = write_state(tmp_path, engine)
     worker = worker_state(0, 200, wall_time_ns=1)
     write_state(tmp_path, worker)
@@ -110,11 +129,11 @@ def test_stale_worker_escalates_alert_and_selects_worker_dump(tmp_path):
     timeout = report["worker_heartbeat_timeouts"][0]
     assert timeout["worker_rank"] == 0
     assert timeout["status"] == "WATCHDOG_HEARTBEAT_TIMEOUT"
-    dump_mock.assert_called_once()
-    assert dump_mock.call_args.args[0]["pid"] == 200
+    assert dump_mock.call_count == 3
+    assert {call.args[0]["pid"] for call in dump_mock.call_args_list} == {100, 200, 300}
     incident = read_report(engine_path.parent, "peer-incident")
     assert incident["local_state"]["workers"][0]["pid"] == 200
-    assert incident["stack_dump"]["path"] == "worker-stack"
+    assert len(incident["stack_dump"]["targets"]) == 3
     assert len(list(engine_path.parent.glob("watchdog-*.json"))) == 1
 
 
@@ -151,6 +170,7 @@ def test_missing_worker_waits_for_startup_grace(tmp_path):
     engine_path = write_state(tmp_path, engine)
     worker = worker_state(1, 300)
     worker["hang_timeout_s"] = 60.0
+    worker["py_spy_enabled"] = True
     write_state(tmp_path, worker)
     errors = []
 
@@ -186,7 +206,8 @@ def test_missing_worker_waits_for_startup_grace(tmp_path):
     assert report["worker_heartbeat_timeouts"][0]["age_seconds"] >= 0.15
     incident = read_report(engine_path.parent, "peer-incident")
     assert incident["stack_dump"]["enabled"] is True
-    assert "error" in incident["stack_dump"]
+    assert len(incident["stack_dump"]["targets"]) == 2
+    assert all("error" in target for target in incident["stack_dump"]["targets"])
 
 
 def test_aggregate_server_returns_worker_states(tmp_path):

@@ -44,8 +44,16 @@ class DumpProcessStackTest(unittest.TestCase):
             ) as run_mock:
                 metadata = dump_process_stack(stack_state(), output_dir)
 
-            destination = output_dir / "py-spy-123.txt"
-            self.assertEqual(metadata, {"enabled": True, "path": str(destination)})
+            destination = output_dir / "py-spy-456-123.txt"
+            self.assertEqual(
+                metadata,
+                {
+                    "enabled": True,
+                    "pid": 456,
+                    "worker_rank": None,
+                    "path": str(destination),
+                },
+            )
             self.assertEqual(
                 destination.read_text(encoding="utf-8"), "stack\nwarning\n"
             )
@@ -96,7 +104,15 @@ class DumpProcessStackTest(unittest.TestCase):
             ):
                 metadata = dump_process_stack(stack_state(), Path(directory))
 
-            self.assertEqual(metadata, {"enabled": True, "error": "py-spy not found"})
+            self.assertEqual(
+                metadata,
+                {
+                    "enabled": True,
+                    "pid": 456,
+                    "worker_rank": None,
+                    "error": "py-spy not found",
+                },
+            )
 
 
 class WatchdogPySpyTest(unittest.TestCase):
@@ -150,7 +166,7 @@ class WatchdogPySpyTest(unittest.TestCase):
                 incident_path = next(root.glob("peer-incident-*.json"))
                 incident = json.loads(incident_path.read_text(encoding="utf-8"))
                 self.assertTrue(incident["stack_dump"]["enabled"])
-                self.assertIn("error", incident["stack_dump"])
+                self.assertIn("error", incident["stack_dump"]["targets"][0])
                 self.assertEqual(incident["peer_states"], [{"collection_status": "ok"}])
 
 

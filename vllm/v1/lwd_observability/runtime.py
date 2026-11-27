@@ -36,6 +36,7 @@ class LwdObservability:
         self._role = "unknown"
         self._instance_id = -1
         self._session_id = ""
+        self._session_started_wall_time_ns = 0
         self._startup_timeout_s = 1800.0
         self._worker_rank: int | None = None
         self._dp_indices: list[int] = []
@@ -77,6 +78,7 @@ class LwdObservability:
         self._role = role
         self._instance_id = instance_id
         self._session_id = uuid.uuid4().hex
+        self._session_started_wall_time_ns = time.time_ns()
         self._startup_timeout_s = startup_timeout_s
         self._worker_rank = worker_rank
         self._watchdog_enabled = watchdog_enabled
@@ -391,6 +393,7 @@ class LwdObservability:
             "snapshot_status": "complete",
             "process_state": process_state,
             "session_id": self._session_id,
+            "session_started_wall_time_ns": self._session_started_wall_time_ns,
             "startup_timeout_s": self._startup_timeout_s,
             "hang_timeout_s": self._config.hang_timeout_s if self._config else 600.0,
             "peer_state_timeout_s": (
