@@ -527,7 +527,11 @@ def dump_process_stack(state: Mapping[str, Any], output_dir: Path) -> dict[str, 
     if not state.get("py_spy_enabled", False):
         return {"enabled": False}
 
-    metadata: dict[str, Any] = {"enabled": True}
+    metadata: dict[str, Any] = {
+        "enabled": True,
+        "pid": state.get("pid"),
+        "worker_rank": state.get("worker_rank"),
+    }
     try:
         completed = subprocess.run(
             ["py-spy", "dump", "--pid", str(state["pid"])],
@@ -542,7 +546,9 @@ def dump_process_stack(state: Mapping[str, Any], output_dir: Path) -> dict[str, 
                 f"{completed.stderr.strip()}"
             )
             return metadata
-        destination = output_dir / f"py-spy-{_wall_time_ns(dict(state))}.txt"
+        destination = (
+            output_dir / f"py-spy-{state['pid']}-{_wall_time_ns(dict(state))}.txt"
+        )
         temporary = destination.with_suffix(".tmp")
         output_dir.mkdir(parents=True, exist_ok=True)
         temporary.write_text(completed.stdout + completed.stderr, encoding="utf-8")
@@ -552,6 +558,29 @@ def dump_process_stack(state: Mapping[str, Any], output_dir: Path) -> dict[str, 
         return metadata
     metadata["path"] = str(destination)
     return metadata
+
+
+def dump_process_stacks(
+    aggregate_state: Mapping[str, Any], output_dir: Path
+) -> dict[str, Any]:
+    """Dump the engine and every discovered worker with bounded concurrency."""
+
+    if not aggregate_state.get("py_spy_enabled", False):
+        return {"enabled": False}
+    states = [aggregate_state]
+    states.extend(
+        worker["state"]
+        for worker in aggregate_state.get("workers", [])
+        if isinstance(worker, dict) and isinstance(worker.get("state"), dict)
+    )
+    with ThreadPoolExecutor(max_workers=min(8, len(states))) as executor:
+        targets = list(
+            executor.map(
+                partial(dump_process_stack, output_dir=output_dir),
+                states,
+            )
+        )
+    return {"enabled": True, "targets": targets}
 
 
 def _retention_s(state: Mapping[str, Any], timeout_s: float | None) -> float:
@@ -583,9 +612,16 @@ def _discover_worker_states(
         for dp in state.get("dp_indices", [])
         if not isinstance(dp, bool) and isinstance(dp, int)
     }
+    session_started_ns = state.get("session_started_wall_time_ns", 0)
     for path in output_dir.parent.glob(pattern):
         try:
             worker = load_state(path)
+            if (
+                isinstance(session_started_ns, int)
+                and not isinstance(session_started_ns, bool)
+                and _wall_time_ns(worker) < session_started_ns
+            ):
+                continue
             if worker.get("role") != state.get("role") or worker.get(
                 "instance_id"
             ) != state.get("instance_id"):
@@ -664,8 +700,6 @@ def run_watchdog(
     try:
         while True:
             aggregate_state: dict[str, Any] | None = None
-            dump_state: dict[str, Any] | None = None
-            missing_worker_dump = False
             try:
                 state = load_state(state_path)
                 engine_report = analyze_state(state, timeout_s)
@@ -693,7 +727,6 @@ def run_watchdog(
                                     "age_seconds": startup_age_s,
                                 }
                             )
-                            missing_worker_dump = True
                         continue
                     worker, state_directory = worker_entry
                     try:
@@ -714,7 +747,6 @@ def run_watchdog(
                                     "error": str(exc),
                                 }
                             )
-                            missing_worker_dump = True
                         continue
                     if worker_report["status"] not in {
                         "WATCHDOG_HEARTBEAT_TIMEOUT",
@@ -730,8 +762,6 @@ def run_watchdog(
                             "state_directory": str(state_directory),
                         }
                     )
-                    if engine_report["status"] == "HEALTHY" and dump_state is None:
-                        dump_state = worker
                 if worker_heartbeat_timeouts:
                     report["worker_heartbeat_timeouts"] = worker_heartbeat_timeouts
                     if engine_report["status"] == "HEALTHY":
@@ -820,27 +850,9 @@ def run_watchdog(
                     "WATCHDOG_HEARTBEAT_TIMEOUT",
                     "WATCHDOG_THREAD_HEARTBEAT_TIMEOUT",
                 }:
-                    if dump_state is not None:
-                        incident["stack_dump"] = dump_process_stack(
-                            dump_state, output_dir
-                        )
-                    elif (
-                        valid_state
-                        and missing_worker_dump
-                        and engine_report["status"] == "HEALTHY"
-                    ):
-                        incident["stack_dump"] = (
-                            {
-                                "enabled": True,
-                                "error": "cannot dump a worker with no state file",
-                            }
-                            if collection_state.get("py_spy_enabled", False)
-                            else {"enabled": False}
-                        )
-                    else:
-                        incident["stack_dump"] = dump_process_stack(
-                            collection_state, output_dir
-                        )
+                    incident["stack_dump"] = dump_process_stacks(
+                        aggregate_state or collection_state, output_dir
+                    )
                 peer_states = collect_peer_states(
                     collection_state.get("peer_endpoints", []),
                     _peer_timeout_s(collection_state),

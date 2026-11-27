@@ -314,7 +314,7 @@ incident 示例：
 <snapshot_directory>/<role>-<instance>-<pid>/last_state.json
 ```
 
-worker 不再启动 watchdog。EngineCore watchdog 定期发现本机同 role、同 instance、同 DP 的 worker 文件，并生成 `aggregate_state.json`，其中包含 engine 和当前所有 worker 的状态。worker 重启后的新 PID 文件按 `worker_rank` 选择最新 wall_time，旧 PID 文件不会覆盖新状态。
+worker 不再启动 watchdog。EngineCore watchdog 定期发现本机同 role、同 instance、同 DP 的 worker 文件，并生成 `aggregate_state.json`，其中包含 engine 和当前所有 worker 的状态。EngineCore 状态记录固定的 `session_started_wall_time_ns`，早于本轮 EngineCore session 的 worker 文件直接忽略，不参与聚合或 py-spy 目标选择。worker 重启后的新 PID 文件按 `worker_rank` 选择最新 wall_time，旧 PID 文件不会覆盖新状态。
 
 对端只读接口提供的是 EngineCore 的 `aggregate_state.json`，因此不需要访问 worker 地址或 worker 自己的 HTTP 服务。
 
@@ -422,7 +422,7 @@ watchdog 与目标进程分离，目标进程 native 挂死或被 SIGKILL 后仍
 | `WATCHDOG_STATE_ERROR` | 状态文件无法读取或格式非法 |
 | `PROCESS_STOPPED` | 最后状态明确为正常停止 |
 
-异常报告包含状态年龄、超期线程和最后计数，并明确标注 stale last state 的语义。线程时间戳使用宿主机 monotonic clock，因此 watchdog 读取同机状态文件。worker 异常时通过 `worker_heartbeat_timeouts` 记录 rank、PID、session、状态目录和错误原因；engine 健康但 worker 异常时，py-spy 目标为异常 worker PID，而不是 engine PID。
+异常报告包含状态年龄、超期线程和最后计数，并明确标注 stale last state 的语义。线程时间戳使用宿主机 monotonic clock，因此 watchdog 读取同机状态文件。worker 异常时通过 `worker_heartbeat_timeouts` 记录 rank、PID、session、状态目录和错误原因；挂死告警触发时，py-spy 覆盖 EngineCore 和本轮发现的所有 worker，而不只 dump 首个异常 worker。
 
 ### 7.1 watchdog 运行和报告写入逻辑
 
@@ -480,13 +480,13 @@ watchdog 只读和告警，不发送信号给目标进程，不 kill 或重启�
 - `WATCHDOG_HEARTBEAT_TIMEOUT`；
 - `WATCHDOG_THREAD_HEARTBEAT_TIMEOUT`。
 
-调用形式为参数数组 `["py-spy", "dump", "--pid", str(pid)]`，不经过 shell，并受 `py_spy_timeout_s` 限制。stdout 和 stderr 原子写入：
+EngineCore 和本轮发现的每个 worker 都是 dump 目标，最多 8 个目标并发执行。调用形式为参数数组 `["py-spy", "dump", "--pid", str(pid)]`，不经过 shell，每个目标分别受 `py_spy_timeout_s` 限制。stdout 和 stderr 原子写入：
 
 ```text
-py-spy-<wall_time_ns>.txt
+py-spy-<pid>-<wall_time_ns>.txt
 ```
 
-联合 incident 的 `stack_dump` 记录 `enabled/path/error`。非零退出、超时、权限不足或工具启动失败都不会阻断本端报告、对端收集和 watchdog 退出。状态缺失、状态错误和正常 stopped 不调用 py-spy。
+联合 incident 的 `stack_dump.targets` 按目标记录 `pid/worker_rank/enabled/path/error`。单个目标非零退出、超时、权限不足或工具启动失败都不会阻断其他目标、本端报告、对端收集和 watchdog 退出。状态缺失、状态错误和正常 stopped 不调用 py-spy。
 
 ### 7.3 边云进程与 watchdog 的关系
 
@@ -712,7 +712,20 @@ sequenceDiagram
   },
   "stack_dump": {
     "enabled": true,
-    "path": "/var/log/vllm/lwd-incidents/cloud-1-23456/py-spy-123456789.txt"
+    "targets": [
+      {
+        "enabled": true,
+        "pid": 23456,
+        "worker_rank": null,
+        "path": "/var/log/vllm/lwd-incidents/cloud-1-23456/py-spy-23456-123456789.txt"
+      },
+      {
+        "enabled": true,
+        "pid": 23501,
+        "worker_rank": 0,
+        "path": "/var/log/vllm/lwd-incidents/cloud-1-23456/py-spy-23501-123456790.txt"
+      }
+    ]
   },
   "peer_states": [
     {
