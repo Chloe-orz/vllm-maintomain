@@ -113,6 +113,8 @@ DOWN：
 
 ### 3.4 计数记录和落盘方式
 
+诊断初始化时会为当前进程负责的所有 connection 预建 UP/DOWN 全零记录，因此没有流量的边云连接也会明确出现在 `last_state.json` 和 incident 中。`last_data_seqno` 初始为 `null`，`last_progress_at_ns` 初始为 `0`，直到对应方向首次发生计数事件才更新。
+
 每次计数调用执行以下流程：
 
 ```text

@@ -55,6 +55,36 @@ def test_worker_identity_is_persisted_in_last_state(tmp_path):
         runtime.shutdown()
 
 
+def test_idle_connections_are_persisted_with_zero_counters(tmp_path):
+    runtime = LwdObservability()
+    runtime.configure(
+        LwdObservabilityConfig(enabled=True, snapshot_directory=str(tmp_path)),
+        role="edge",
+        instance_id=0,
+        connections=(_connection(cloud_id=1), _connection(cloud_id=2)),
+        watchdog_enabled=False,
+    )
+    try:
+        state_path = next(tmp_path.glob("edge-0-*/last_state.json"))
+        state = json.loads(state_path.read_text())
+        counters = {
+            (item["connection"]["cloud_id"], item["channel"]): item
+            for item in state["counters"]
+        }
+        assert set(counters) == {(1, "UP"), (1, "DOWN"), (2, "UP"), (2, "DOWN")}
+        idle = counters[(2, "UP")]
+        assert idle["send_posted_total"] == 0
+        assert idle["send_done_total"] == 0
+        assert idle["recv_posted_total"] == 0
+        assert idle["recv_done_total"] == 0
+        assert idle["range_sent_total"] == 0
+        assert idle["c2e_received_total"] == 0
+        assert idle["last_data_seqno"] is None
+        assert idle["last_progress_at_ns"] == 0
+    finally:
+        runtime.shutdown()
+
+
 def test_edge_peer_state_port_enables_cloud_to_collect_edges():
     runtime = LwdObservability()
     runtime._config = LwdObservabilityConfig()

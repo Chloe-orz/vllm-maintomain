@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -70,6 +71,16 @@ class LwdPeerCounters:
             LwdConnectionId, dict[LwdChannel, LwdDirectionCounters]
         ] = {}
         self._lock = threading.Lock()
+
+    def initialize(self, connections: Iterable[LwdConnectionId]) -> None:
+        """Expose every configured peer, including connections without traffic."""
+
+        with self._lock:
+            for connection in connections:
+                self._counters.setdefault(
+                    connection,
+                    {"UP": LwdDirectionCounters(), "DOWN": LwdDirectionCounters()},
+                )
 
     def count(
         self,
