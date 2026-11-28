@@ -4,11 +4,13 @@
 import ast
 import dataclasses
 import json
+import logging
 import pathlib
 
 import msgspec
 import pytest
 
+from vllm.lwd_logger import lwd_logger
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LWD_MESSAGE_VERSION,
     LwdAbortNotify,
@@ -301,6 +303,31 @@ def test_v5_range_item_carries_its_own_extra() -> None:
         "has_mrope": True,
         "mrope_positions": b"\x01",
     }
+
+
+def test_v5_logs_range_item_wire_fields(caplog: pytest.LogCaptureFixture) -> None:
+    item = LwdRangeItem(
+        "r1", 0, 8, extra=LwdExtra(has_mrope=True, mrope_positions=b"hidden-data")
+    )
+    message = LwdRangeNotify(3, [item])
+
+    lwd_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.DEBUG, logger=lwd_logger.name):
+            payload = lwd_encode_message(message, message_version=5)
+            decoded = lwd_decode_edge_to_cloud(payload)
+            lwd_decode_message_extra(decoded, 5)
+    finally:
+        lwd_logger.removeHandler(caplog.handler)
+
+    for direction in ("edge encode", "cloud decode"):
+        assert any(
+            f"{direction} LwdRangeItem version=5 request_id='r1'" in line
+            and "extra_fields=['has_mrope', 'mrope_positions']" in line
+            and "extra_values={'has_mrope': True}" in line
+            for line in caplog.messages
+        )
+    assert "hidden-data" not in caplog.text
 
 
 def test_v5_rejects_unencoded_range_item_extra() -> None:

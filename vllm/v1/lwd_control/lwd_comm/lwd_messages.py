@@ -12,11 +12,14 @@ decodes the required extra block. An empty extra is an encoded empty map.
 
 import dataclasses
 import json
+import logging
 from collections.abc import Callable
 from operator import attrgetter
 from typing import Any, TypeAlias, TypeVar, cast
 
 import msgspec
+
+from vllm.lwd_logger import lwd_logger
 
 T = TypeVar("T")
 
@@ -396,6 +399,35 @@ def _lwd_extra_codec(message_version: int) -> _LwdExtraCodec:
     return codec
 
 
+def _lwd_log_wire_extra(
+    operation: str,
+    message_version: int,
+    message: LwdRequestNotify | LwdRangeItem,
+    extra: bytes,
+) -> None:
+    # Inspect the encoded block so defaults omitted on the wire stay absent
+    # in the trace. Log scalar routing values without dumping model payloads.
+    try:
+        fields = msgspec.msgpack.decode(extra, type=dict[str, object])
+    except (msgspec.DecodeError, msgspec.ValidationError):
+        return
+    values = {
+        name: value
+        for name, value in fields.items()
+        if name in ("has_mrope", "mrope_position_axes", "prefix_hit_tokens")
+        and isinstance(value, int)
+    }
+    lwd_logger.debug(
+        "[comm][wire] %s %s version=%d request_id=%r extra_fields=%s extra_values=%s",
+        operation,
+        type(message).__name__,
+        message_version,
+        message.request_id,
+        sorted(fields),
+        values,
+    )
+
+
 def lwd_encode_message(
     message: LwdMessage,
     *,
@@ -409,6 +441,7 @@ def lwd_encode_message(
         encode_extra(extra) if extra is not None else message.extra or empty_extra
     )
     if isinstance(message, LwdRangeNotify):
+        trace_wire = lwd_logger.isEnabledFor(logging.DEBUG)
         items = []
         for item in message.items:
             fields = item.extra
@@ -416,9 +449,15 @@ def lwd_encode_message(
                 item_extra = encode_extra(fields)
             else:
                 item_extra = fields or empty_extra
+            if trace_wire:
+                _lwd_log_wire_extra("edge encode", message_version, item, item_extra)
             items.append(msgspec.structs.replace(item, extra=item_extra))
         message = msgspec.structs.replace(message, extra=wire_extra, items=items)
     else:
+        if isinstance(message, LwdRequestNotify) and lwd_logger.isEnabledFor(
+            logging.DEBUG
+        ):
+            _lwd_log_wire_extra("edge encode", message_version, message, wire_extra)
         message = msgspec.structs.replace(message, extra=wire_extra)
     return msgspec.msgpack.encode(message)
 
@@ -433,10 +472,19 @@ def _lwd_require_extra(extra: bytes | LwdExtra) -> bytes:
 
 def lwd_decode_message_extra(message: LwdMessage, message_version: int) -> LwdExtra:
     codec = _lwd_extra_codec(message_version)
-    extra = codec.decode(_lwd_require_extra(message.extra))
+    wire_extra = _lwd_require_extra(message.extra)
+    extra = codec.decode(wire_extra)
     if isinstance(message, LwdRangeNotify):
+        trace_wire = lwd_logger.isEnabledFor(logging.DEBUG)
         for item in message.items:
-            codec.decode(_lwd_require_extra(item.extra))
+            item_extra = _lwd_require_extra(item.extra)
+            codec.decode(item_extra)
+            if trace_wire:
+                _lwd_log_wire_extra("cloud decode", message_version, item, item_extra)
+    elif isinstance(message, LwdRequestNotify) and lwd_logger.isEnabledFor(
+        logging.DEBUG
+    ):
+        _lwd_log_wire_extra("cloud decode", message_version, message, wire_extra)
     return extra
 
 
