@@ -6,28 +6,29 @@ Ported from the `prefill_only_chunked_prefill_mm` branch. Messages carry
 scheduling metadata only; tensors travel on the data plane. The control link
 treats them as opaque payloads.
 
-Fields may only be appended with defaults. Any other change bumps
-`LWD_MESSAGE_VERSION`, which the link handshake checks on both sides.
+The message decoder reads the shared fields before the connection's codec
+decodes the required extra block. An empty extra is an encoded empty map.
 """
 
 import dataclasses
 import json
+from collections.abc import Callable
+from operator import attrgetter
 from typing import Any, TypeAlias, TypeVar, cast
 
 import msgspec
 
 T = TypeVar("T")
 
-# Version 5: LwdRequestNotify carries `structured_outputs`. An old cloud would
-# drop the constraint silently (msgspec skips unknown fields on decode), so
-# mixed versions fail the handshake instead of serving unstructured output.
 LWD_MESSAGE_VERSION = 5
 
 LWD_NOT_FINISHED = -1
 """`LwdC2eNotify.finish_reasons` value of a request still running."""
 
 
-class LwdRangeItem(msgspec.Struct, gc=False):  # type: ignore[call-arg]
+class LwdRangeItem(
+    msgspec.Struct, gc=False, omit_defaults=True, forbid_unknown_fields=True
+):
     """One request's prompt chunk inside a prefill batch."""
 
     request_id: str
@@ -35,14 +36,12 @@ class LwdRangeItem(msgspec.Struct, gc=False):  # type: ignore[call-arg]
     """Chunk start in the prompt; the cloud requires it to equal the number
     of tokens it has already computed for the request."""
     num_tokens: int
-    has_mrope: bool = False
-    mrope_positions: bytes = b""
-    """Legacy per-chunk positions; empty on the current protocol path. Full
-    prompt positions travel in LwdRequestNotify."""
     is_refill: bool = False
     """Out-of-band embedding refill after cloud preemption."""
     prefix_nonce: int = 0
     """Generation of the request that owns this chunk."""
+    extra: "bytes | LwdExtra" = b""
+    """Business values during assembly, encoded bytes on the wire."""
 
 
 class LwdRangeNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -54,9 +53,12 @@ class LwdRangeNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-a
     seqno: int
     """Batch number pairing the batch with its data-plane transfer."""
     items: list[LwdRangeItem] = []
+    extra: bytes = b""
 
 
-class LwdRequestNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
+class LwdRequestNotify(
+    msgspec.Struct, gc=False, tag=True, omit_defaults=True, forbid_unknown_fields=True
+):
     """Edge -> cloud. Registers a request before its prefill chunks.
 
     Sampling fields are the ones that change cloud-side token selection;
@@ -86,20 +88,6 @@ class LwdRequestNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call
     eos_token_id: int | None = None
     """Resolved by the edge tokenizer; the cloud cannot derive it. None leaves
     `max_tokens` as the only stop condition on the cloud."""
-    image_placeholder_spans: list[int] = []
-    """Flattened `(start, length, token_id)` runs of image placeholder ids in
-    the whole prompt, for the cloud to rebuild the ids its image routing
-    reads. Empty for text-only prompts and models without them."""
-    mrope_positions: bytes = b""
-    """Contiguous int64 [3, num_prompt_tokens] M-RoPE positions of the full
-    prompt; empty when unused."""
-    prefix_hit_tokens: int = 0
-    """Exact prefix boundary trimmed by the edge after its gateway probe.
-
-    Native nonce negotiation ignores this field and uses its reservation. The
-    gateway path must consume the same snapshot at this boundary (or discard a
-    stale reservation for a fail-open zero hit), never renegotiate the hit.
-    """
     structured_outputs: str = ""
     """`lwd_encode_structured_outputs` wire JSON of the validated
     `StructuredOutputsParams`; empty for a plain request. The cloud rebuilds
@@ -108,11 +96,7 @@ class LwdRequestNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call
     reasoning_ended: bool | None = None
     """Initial reasoning-ended state computed by the edge frontend; the cloud
     seeds its grammar gate from this instead of defaulting to thinking=True."""
-    reasoning_parser_kwargs: str = ""
-    """`json.dumps` of the request's `reasoning_parser_kwargs` (chat-template
-    kwargs incl. enable_thinking/thinking/reasoning_effort); empty when absent.
-    The cloud feeds this to `StructuredOutputManager._get_reasoner` so its
-    grammar gate matches the edge's prompt rendering."""
+    extra: bytes = b""
 
 
 def lwd_encode_structured_outputs(params: Any) -> str:
@@ -203,6 +187,7 @@ class LwdAbortNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-a
     request_id: str
     prefix_nonce: int = 0
     """Generation to abort; zero is the legacy form."""
+    extra: bytes = b""
 
 
 class LwdGenChainNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -211,6 +196,7 @@ class LwdGenChainNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[cal
     request_id: str
     block_hashes: list[bytes] = []
     block_size: int = 0
+    extra: bytes = b""
 
 
 class LwdFinishNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -221,6 +207,7 @@ class LwdFinishNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-
     completion_tokens: int
     full_block_hashes: list[bytes] = []
     publish_cache: bool = True
+    extra: bytes = b""
 
 
 class LwdCloudParamsNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -244,6 +231,7 @@ class LwdCloudParamsNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[
     prefix_alignment_required: bool = False
     prefix_use_eagle: bool = False
     prefix_hash_block_size: int = 0
+    extra: bytes = b""
 
 
 class LwdPrefixReadyNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -255,6 +243,7 @@ class LwdPrefixReadyNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[
     error: str = ""
     replay_start: int = -1
     """First prompt row the edge must send for bounded replay; -1 when absent."""
+    extra: bytes = b""
 
 
 class LwdRefillNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -265,6 +254,7 @@ class LwdRefillNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-
     end_row: int
     prefix_nonce: int = 0
     """Request generation that requested this refill; zero is the legacy form."""
+    extra: bytes = b""
 
 
 class LwdC2eNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -289,6 +279,7 @@ class LwdC2eNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg
     edge skips sampling."""
     prefix_nonces: list[int] = []
     """Generation of each request row, aligned with req_ids."""
+    extra: bytes = b""
 
 
 class LwdCloudHeartbeat(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -303,6 +294,7 @@ class LwdCloudHeartbeat(msgspec.Struct, gc=False, tag=True):  # type: ignore[cal
     per cloud process launch, i.e. the epoch of this DP rank."""
 
     boot_id: str
+    extra: bytes = b""
 
 
 LwdEdgeToCloudMessage: TypeAlias = (
@@ -321,12 +313,131 @@ LwdCloudToEdgeMessage: TypeAlias = (
 )
 LwdMessage: TypeAlias = LwdEdgeToCloudMessage | LwdCloudToEdgeMessage
 
+
+class LwdExtra(msgspec.Struct, gc=False):
+    """Business values supplied to or returned by a version's extra codec."""
+
+    has_mrope: bool = False
+    image_placeholder_spans: list[int] = []
+    mrope_positions: bytes = b""
+    prefix_hit_tokens: int = 0
+    reasoning_parser_kwargs: str = ""
+
+
 _LWD_EDGE_TO_CLOUD_DECODER = msgspec.msgpack.Decoder(LwdEdgeToCloudMessage)
 _LWD_CLOUD_TO_EDGE_DECODER = msgspec.msgpack.Decoder(LwdCloudToEdgeMessage)
 
 
-def lwd_encode_message(message: LwdMessage) -> bytes:
+class LwdExtraV5(
+    msgspec.Struct, gc=False, omit_defaults=True, forbid_unknown_fields=True
+):
+    """Wire format for v5 extra fields."""
+
+    has_mrope: bool = False
+    """Whether the request that owns this range item uses M-RoPE."""
+    image_placeholder_spans: list[int] = []
+    """Flattened (start, length, token_id) runs that the cloud's image routing uses."""
+    mrope_positions: bytes = b""
+    """Contiguous int64 M-RoPE positions. Requests carry the full prompt as
+    [3, num_prompt_tokens]; range items use this for legacy per-chunk positions.
+    """
+    prefix_hit_tokens: int = 0
+    """Gateway probe boundary. Use its snapshot or fall back to zero if stale.
+    Native nonce negotiation uses its own reservation.
+    """
+    reasoning_parser_kwargs: str = ""
+    """JSON of the chat-template kwargs used by the cloud's reasoning parser."""
+
+
+_LWD_V5_EXTRA_DECODER = msgspec.msgpack.Decoder(LwdExtraV5)
+# Use the frozen wire field list when the business object gains new fields.
+_lwd_v5_extra_values = attrgetter(*LwdExtraV5.__struct_fields__)
+
+
+def _lwd_encode_v5_extra(extra: LwdExtra) -> bytes:
+    return msgspec.msgpack.encode(LwdExtraV5(*_lwd_v5_extra_values(extra)))
+
+
+def _lwd_decode_v5_extra(payload: bytes) -> LwdExtra:
+    extra = _LWD_V5_EXTRA_DECODER.decode(payload)
+    return LwdExtra(
+        has_mrope=extra.has_mrope,
+        image_placeholder_spans=extra.image_placeholder_spans,
+        mrope_positions=extra.mrope_positions,
+        prefix_hit_tokens=extra.prefix_hit_tokens,
+        reasoning_parser_kwargs=extra.reasoning_parser_kwargs,
+    )
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _LwdExtraCodec:
+    encode: Callable[[LwdExtra], bytes]
+    decode: Callable[[bytes], LwdExtra]
+    empty: bytes
+
+
+_LWD_EXTRA_CODECS = {
+    5: _LwdExtraCodec(
+        _lwd_encode_v5_extra, _lwd_decode_v5_extra, _lwd_encode_v5_extra(LwdExtra())
+    ),
+}
+
+
+def lwd_supports_message_version(message_version: int) -> bool:
+    return message_version in _LWD_EXTRA_CODECS
+
+
+def _lwd_extra_codec(message_version: int) -> _LwdExtraCodec:
+    codec = _LWD_EXTRA_CODECS.get(message_version)
+    if codec is None:
+        raise msgspec.ValidationError(
+            f"Unsupported LWD message version {message_version}"
+        )
+    return codec
+
+
+def lwd_encode_message(
+    message: LwdMessage,
+    *,
+    message_version: int = LWD_MESSAGE_VERSION,
+    extra: LwdExtra | None = None,
+) -> bytes:
+    """Encode a business message for the connection."""
+    codec = _lwd_extra_codec(message_version)
+    encode_extra, empty_extra = codec.encode, codec.empty
+    wire_extra = (
+        encode_extra(extra) if extra is not None else message.extra or empty_extra
+    )
+    if isinstance(message, LwdRangeNotify):
+        items = []
+        for item in message.items:
+            fields = item.extra
+            if isinstance(fields, LwdExtra):
+                item_extra = encode_extra(fields)
+            else:
+                item_extra = fields or empty_extra
+            items.append(msgspec.structs.replace(item, extra=item_extra))
+        message = msgspec.structs.replace(message, extra=wire_extra, items=items)
+    else:
+        message = msgspec.structs.replace(message, extra=wire_extra)
     return msgspec.msgpack.encode(message)
+
+
+def _lwd_require_extra(extra: bytes | LwdExtra) -> bytes:
+    if not isinstance(extra, bytes):
+        raise msgspec.ValidationError("LWD extra block must be bytes")
+    if not extra:
+        raise msgspec.ValidationError("Missing required LWD extra block")
+    return extra
+
+
+def lwd_decode_message_extra(message: LwdMessage, message_version: int) -> LwdExtra:
+    codec = _lwd_extra_codec(message_version)
+    extra = codec.decode(_lwd_require_extra(message.extra))
+    if isinstance(message, LwdRangeNotify):
+        for item in message.items:
+            codec.decode(_lwd_require_extra(item.extra))
+    return extra
 
 
 def lwd_decode_edge_to_cloud(data: bytes | memoryview) -> LwdEdgeToCloudMessage:

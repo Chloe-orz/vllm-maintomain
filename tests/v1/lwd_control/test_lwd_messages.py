@@ -6,13 +6,16 @@ import dataclasses
 import json
 import pathlib
 
+import msgspec
 import pytest
 
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LWD_MESSAGE_VERSION,
     LwdAbortNotify,
     LwdC2eNotify,
+    LwdCloudHeartbeat,
     LwdCloudParamsNotify,
+    LwdExtra,
     LwdPrefixReadyNotify,
     LwdRangeItem,
     LwdRangeNotify,
@@ -20,6 +23,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdRequestNotify,
     lwd_decode_cloud_to_edge,
     lwd_decode_edge_to_cloud,
+    lwd_decode_message_extra,
     lwd_decode_reasoning_parser_kwargs,
     lwd_decode_structured_outputs,
     lwd_encode_message,
@@ -99,14 +103,17 @@ def test_request_notify_round_trips_full_prompt_mrope_positions() -> None:
                 num_prompt_tokens=1,
                 prefix_nonce=7,
                 skip_reading_prefix_cache=True,
-                mrope_positions=payload,
-            )
+            ),
+            extra=LwdExtra(mrope_positions=payload),
         )
     )
     assert isinstance(decoded, LwdRequestNotify)
     assert decoded.prefix_nonce == 7
     assert decoded.skip_reading_prefix_cache
-    assert decoded.mrope_positions == payload
+    assert (
+        lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION).mrope_positions
+        == payload
+    )
     assert decoded.structured_outputs == ""
 
 
@@ -133,13 +140,22 @@ def test_request_notify_round_trips_reasoning_metadata() -> None:
                 request_id="r1",
                 num_prompt_tokens=1,
                 reasoning_ended=True,
-                reasoning_parser_kwargs=lwd_encode_reasoning_parser_kwargs(kwargs),
-            )
+            ),
+            extra=LwdExtra(
+                reasoning_parser_kwargs=lwd_encode_reasoning_parser_kwargs(kwargs)
+            ),
         )
     )
     assert isinstance(decoded, LwdRequestNotify)
     assert decoded.reasoning_ended is True
-    assert lwd_decode_reasoning_parser_kwargs(decoded.reasoning_parser_kwargs) == kwargs
+    assert (
+        lwd_decode_reasoning_parser_kwargs(
+            lwd_decode_message_extra(
+                decoded, LWD_MESSAGE_VERSION
+            ).reasoning_parser_kwargs
+        )
+        == kwargs
+    )
 
 
 def test_reasoning_parser_kwargs_encode_decode_defaults() -> None:
@@ -160,6 +176,7 @@ def test_prefix_messages_round_trip() -> None:
     )
     for message in (
         params,
+        LwdCloudHeartbeat("boot-1"),
         LwdPrefixReadyNotify("r1", 32, 7),
         LwdRefillNotify("r1", 16, 32, prefix_nonce=7),
         LwdC2eNotify(
@@ -170,7 +187,12 @@ def test_prefix_messages_round_trip() -> None:
             prefix_nonces=[7],
         ),
     ):
-        assert lwd_decode_cloud_to_edge(lwd_encode_message(message)) == message
+        payload = lwd_encode_message(message)
+        decoded = lwd_decode_cloud_to_edge(payload)
+        assert decoded == msgspec.structs.replace(
+            message, extra=msgspec.msgpack.encode({})
+        )
+        assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == LwdExtra()
 
 
 def test_range_item_round_trips_prefix_nonce() -> None:
@@ -189,6 +211,175 @@ def test_range_item_round_trips_prefix_nonce() -> None:
     )
     assert isinstance(abort, LwdAbortNotify)
     assert abort.prefix_nonce == 7
+
+
+def test_v5_request_separates_common_fields_and_extra() -> None:
+    request_extra = LwdExtra(
+        mrope_positions=bytes(range(24)),
+        image_placeholder_spans=[2, 3, 128001],
+        prefix_hit_tokens=4,
+        reasoning_parser_kwargs='{"enable_thinking": false}',
+    )
+    message = LwdRequestNotify(
+        request_id="r1",
+        num_prompt_tokens=16,
+        temperature=0.5,
+        reasoning_ended=True,
+    )
+
+    payload = lwd_encode_message(message, extra=request_extra)
+
+    assert message.extra == b""
+    assert msgspec.msgpack.decode(payload) == {
+        "type": "LwdRequestNotify",
+        "request_id": "r1",
+        "num_prompt_tokens": 16,
+        "temperature": 0.5,
+        "reasoning_ended": True,
+        "extra": msgspec.msgpack.encode(
+            {
+                "image_placeholder_spans": [2, 3, 128001],
+                "mrope_positions": bytes(range(24)),
+                "prefix_hit_tokens": 4,
+                "reasoning_parser_kwargs": '{"enable_thinking": false}',
+            }
+        ),
+    }
+    decoded = lwd_decode_edge_to_cloud(memoryview(payload))
+    assert isinstance(decoded, LwdRequestNotify)
+    assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == request_extra
+
+
+def test_v5_sends_and_decodes_empty_extra() -> None:
+    message = LwdRequestNotify("r1", 8)
+
+    payload = lwd_encode_message(message)
+
+    assert msgspec.msgpack.decode(payload)["extra"] == msgspec.msgpack.encode({})
+    decoded = lwd_decode_edge_to_cloud(payload)
+    assert isinstance(decoded, LwdRequestNotify)
+    assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == LwdExtra()
+
+
+def test_v5_range_item_carries_its_own_extra() -> None:
+    range_extra = LwdExtra(has_mrope=True, mrope_positions=b"\x01")
+    message = LwdRangeNotify(
+        seqno=3,
+        items=[
+            LwdRangeItem("r1", 16, 8, is_refill=True, prefix_nonce=7),
+            LwdRangeItem("r2", 0, 2, extra=range_extra),
+        ],
+    )
+
+    payload = lwd_encode_message(message)
+
+    assert message.items[1].extra is range_extra
+    assert msgspec.msgpack.decode(payload)["items"] == [
+        {
+            "request_id": "r1",
+            "offset": 16,
+            "num_tokens": 8,
+            "is_refill": True,
+            "prefix_nonce": 7,
+            "extra": msgspec.msgpack.encode({}),
+        },
+        {
+            "request_id": "r2",
+            "offset": 0,
+            "num_tokens": 2,
+            "extra": msgspec.msgpack.encode(
+                {"has_mrope": True, "mrope_positions": b"\x01"}
+            ),
+        },
+    ]
+    decoded = lwd_decode_edge_to_cloud(payload)
+    assert isinstance(decoded, LwdRangeNotify)
+    assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == LwdExtra()
+    item_extra = decoded.items[1].extra
+    assert isinstance(item_extra, bytes)
+    assert msgspec.msgpack.decode(item_extra) == {
+        "has_mrope": True,
+        "mrope_positions": b"\x01",
+    }
+
+
+def test_v5_rejects_unencoded_range_item_extra() -> None:
+    item = LwdRangeItem("r1", 0, 8, extra=LwdExtra(has_mrope=True))
+    message = LwdRangeNotify(3, [item], extra=msgspec.msgpack.encode({}))
+    payload = msgspec.msgpack.encode(message)
+
+    with pytest.raises(msgspec.ValidationError, match="extra"):
+        message = lwd_decode_edge_to_cloud(payload)
+        lwd_decode_message_extra(message, LWD_MESSAGE_VERSION)
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({"num_prompt_tokens": 8, "extra": b"\xc1"}, "request_id"),
+        ({"request_id": "r1", "num_prompt_tokens": 8, "extra": {}}, "extra"),
+        (
+            {
+                "request_id": "r1",
+                "num_prompt_tokens": 8,
+                "mrope_positions": b"misplaced",
+            },
+            "mrope_positions",
+        ),
+    ],
+)
+def test_v5_validates_shared_request_shape(
+    fields: dict[str, object], error: str
+) -> None:
+    payload = msgspec.msgpack.encode({"type": "LwdRequestNotify", **fields})
+
+    with pytest.raises(msgspec.ValidationError, match=error):
+        lwd_decode_edge_to_cloud(payload)
+
+
+def test_v5_extra_is_decoded_after_shared_fields() -> None:
+    payload = msgspec.msgpack.encode(
+        {
+            "type": "LwdRequestNotify",
+            "request_id": "r1",
+            "num_prompt_tokens": 8,
+            "extra": b"\xc1",
+        }
+    )
+
+    message = lwd_decode_edge_to_cloud(payload)
+
+    assert isinstance(message, LwdRequestNotify)
+    assert (message.request_id, message.num_prompt_tokens) == ("r1", 8)
+    assert message.extra == b"\xc1"
+    with pytest.raises(msgspec.DecodeError):
+        lwd_decode_message_extra(message, LWD_MESSAGE_VERSION)
+
+
+def test_v5_rejects_missing_extra() -> None:
+    payload = msgspec.msgpack.encode({"type": "LwdAbortNotify", "request_id": "r1"})
+    message = lwd_decode_edge_to_cloud(payload)
+
+    with pytest.raises(msgspec.ValidationError, match="Missing required LWD extra"):
+        lwd_decode_message_extra(message, LWD_MESSAGE_VERSION)
+
+
+def test_v5_validates_range_item_extra() -> None:
+    message = LwdRangeNotify(
+        3, [LwdRangeItem("r1", 0, 8, extra=b"\xc1")], extra=msgspec.msgpack.encode({})
+    )
+    decoded = lwd_decode_edge_to_cloud(msgspec.msgpack.encode(message))
+
+    with pytest.raises(msgspec.DecodeError):
+        lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION)
+
+
+def test_v5_enforces_direction() -> None:
+    message = LwdAbortNotify("r1")
+    payload = lwd_encode_message(message)
+
+    with pytest.raises(msgspec.ValidationError):
+        lwd_decode_cloud_to_edge(payload)
 
 
 def test_structured_outputs_envelope_keeps_private_fields_out() -> None:

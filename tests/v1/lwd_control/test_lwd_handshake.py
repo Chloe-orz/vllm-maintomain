@@ -17,7 +17,16 @@ from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
     LwdLinkReject,
     lwd_edge_identity,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_MESSAGE_VERSION
+from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
+    LWD_MESSAGE_VERSION,
+    LwdAbortNotify,
+    LwdExtra,
+    LwdPrefixReadyNotify,
+    lwd_decode_cloud_to_edge,
+    lwd_decode_edge_to_cloud,
+    lwd_decode_message_extra,
+    lwd_encode_message,
+)
 
 
 def _hello(
@@ -41,6 +50,15 @@ def test_handshake_accepts_current_message_version():
 
     assert isinstance(decision.reply, LwdLinkAccept)
     assert decision.registered is not None
+    assert cloud.message_version_of(decision.registered) == LWD_MESSAGE_VERSION
+
+    repeated = cloud.on_hello(identity, _hello())
+    assert isinstance(repeated.reply, LwdLinkAccept)
+    assert repeated.registered is None
+    assert cloud.message_version_of(decision.registered) == LWD_MESSAGE_VERSION
+
+    assert cloud.drop_peer(decision.registered) == identity
+    assert cloud.message_version_of(decision.registered) is None
 
 
 def test_handshake_rejects_stale_message_version():
@@ -52,6 +70,31 @@ def test_handshake_rejects_stale_message_version():
     assert isinstance(decision.reply, LwdLinkReject)
     assert "message version" in decision.reply.reason
     assert decision.registered is None
+
+
+def test_handshake_version_is_used_to_read_required_extra_in_both_directions() -> None:
+    cloud = LwdCloudHandshake(instance_id=2, dp_rank=0, dp_size=1)
+    hello = _hello()
+    edge = LwdEdgeHandshake(hello, hello_retry_interval_s=1.0)
+    identity = lwd_edge_identity(hello.instance_id, hello.dp_rank, hello.session_id)
+    decision = cloud.on_hello(identity, hello)
+    edge.on_reply(decision.reply)
+    assert decision.registered is not None
+    cloud_version = cloud.message_version_of(decision.registered)
+    assert cloud_version is not None
+    edge_version = edge.hello.message_version
+
+    request = lwd_decode_edge_to_cloud(
+        lwd_encode_message(LwdAbortNotify("r1"), message_version=edge_version)
+    )
+    response = lwd_decode_cloud_to_edge(
+        lwd_encode_message(
+            LwdPrefixReadyNotify("r1", 8, 1), message_version=cloud_version
+        )
+    )
+
+    assert lwd_decode_message_extra(request, cloud_version) == LwdExtra()
+    assert lwd_decode_message_extra(response, edge_version) == LwdExtra()
 
 
 def test_handshake_rejects_newer_message_version():
