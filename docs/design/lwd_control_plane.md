@@ -72,8 +72,8 @@ The link passes business payloads through as bytes. The only coupling between th
 | cloud → edge | `LwdC2eNotify` | per-step hidden size, token ranks, accepted counts, finish reasons, data-plane seqno |
 
 Business messages use tagged MessagePack structs with shared fields and a
-required `extra` byte string. The sender fills an unused `extra` with an
-encoded empty map for the connection's message version. The receiver reads
+required `extra` byte string. The sender fills an unused `extra` with the
+default block for the connection's message version. The receiver reads
 the shared fields first and then always decodes `extra` using the connection's
 schema. Both peers deploy the v5 wire change together.
 The link messages keep their own map encoding for handshake and rejection.
@@ -90,6 +90,43 @@ Each `LwdRangeItem` carries its own `LwdExtra` values during assembly. The
 sender encodes both levels using the connection's version and writes the
 resulting bytes into each `extra` field. The receiver decodes each block with
 the same codec, including empty blocks.
+
+## Mixed-version communication test
+
+The `通信测试分支` branch has two test points. Its parent commit is the
+redesigned v5 baseline. Its tip advertises v6 and can read and write both
+formats. On the wire, v6 replaces `has_mrope` with
+`mrope_position_axes`. The value is 3 for an M-RoPE range item and 0
+without that flag. The other fields retain their wire types.
+
+From the test branch, prepare separate checkouts for the two runtimes.
+
+```bash
+git worktree add --detach ../lwd-edge-v5 HEAD^
+git worktree add --detach ../lwd-cloud-v6 HEAD
+```
+
+Run the focused CPU suite in the v6 checkout.
+
+```bash
+uv run pytest -q --confcutdir=tests/v1/lwd_control \
+  tests/v1/lwd_control/test_lwd_handshake.py \
+  tests/v1/lwd_control/test_lwd_messages.py
+```
+
+For a deployment test, start the cloud from the v6 checkout and the edge
+from the v5 checkout using matching model and topology settings. Send a
+text request and a multimodal request on a model that supports M-RoPE.
+Check that the cloud registers the v5 edge as message version 5, reads the
+request and range extras, and returns a result the v5 edge can read. Repeat
+with an edge from the v6 checkout and verify that the cloud uses v6 for
+that edge. Start both hosts with `VLLM_LWD_LOG_LEVEL=DEBUG` and look for
+`[comm][wire]` in the logs. For an M-RoPE range item, the edge's encode
+line and the cloud's decode line should show the same request ID,
+`version=5`, and `extra_values={'has_mrope': True}`. A v6 edge instead
+shows `version=6` and `extra_values={'mrope_position_axes': 3}`.
+The CPU tests also check rejection of unsupported versions and the wrong
+extra format.
 
 ## Handshake
 

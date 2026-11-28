@@ -3,6 +3,7 @@
 
 """Link handshake: message and runner-version mismatches must fail closed."""
 
+import msgspec
 import pytest
 
 from vllm.v1.lwd_control.lwd_comm.lwd_handshake import (
@@ -20,6 +21,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LWD_MESSAGE_VERSION,
     LwdAbortNotify,
+    LwdCloudHeartbeat,
     LwdExtra,
     LwdPrefixReadyNotify,
     lwd_decode_cloud_to_edge,
@@ -63,38 +65,50 @@ def test_handshake_accepts_current_message_version():
 
 def test_handshake_rejects_stale_message_version():
     cloud = LwdCloudHandshake(instance_id=2, dp_rank=0, dp_size=1)
-    decision = cloud.on_hello(
-        lwd_edge_identity(3, 0, "session-a"), _hello(LWD_MESSAGE_VERSION - 1)
-    )
+    decision = cloud.on_hello(lwd_edge_identity(3, 0, "session-a"), _hello(4))
 
     assert isinstance(decision.reply, LwdLinkReject)
     assert "message version" in decision.reply.reason
     assert decision.registered is None
 
 
-def test_handshake_version_is_used_to_read_required_extra_in_both_directions() -> None:
-    cloud = LwdCloudHandshake(instance_id=2, dp_rank=0, dp_size=1)
-    hello = _hello()
-    edge = LwdEdgeHandshake(hello, hello_retry_interval_s=1.0)
-    identity = lwd_edge_identity(hello.instance_id, hello.dp_rank, hello.session_id)
-    decision = cloud.on_hello(identity, hello)
-    edge.on_reply(decision.reply)
-    assert decision.registered is not None
-    cloud_version = cloud.message_version_of(decision.registered)
-    assert cloud_version is not None
-    edge_version = edge.hello.message_version
-
-    request = lwd_decode_edge_to_cloud(
-        lwd_encode_message(LwdAbortNotify("r1"), message_version=edge_version)
+def test_cloud_v6_uses_each_edge_version_for_both_directions() -> None:
+    cloud = LwdCloudHandshake(
+        instance_id=2, dp_rank=0, dp_size=1, expected_edge_ids=(5,)
     )
-    response = lwd_decode_cloud_to_edge(
-        lwd_encode_message(
-            LwdPrefixReadyNotify("r1", 8, 1), message_version=cloud_version
+    cases: tuple[tuple[int, dict[str, int]], ...] = (
+        (5, {}),
+        (6, {"mrope_position_axes": 0}),
+    )
+    peers = {}
+    for version, _ in cases:
+        cloud.allow_edge(version)
+        hello = msgspec.structs.replace(_hello(version), instance_id=version)
+        edge = LwdEdgeHandshake(hello, hello_retry_interval_s=1.0)
+        identity = lwd_edge_identity(hello.instance_id, hello.dp_rank, hello.session_id)
+        decision = cloud.on_hello(identity, hello)
+        edge.on_reply(decision.reply)
+        assert decision.registered is not None
+        peers[version] = decision.registered
+
+    for version, expected_extra in cases:
+        cloud_version = cloud.message_version_of(peers[version])
+        assert cloud_version == version
+        request = lwd_decode_edge_to_cloud(
+            lwd_encode_message(LwdAbortNotify("r1"), message_version=version)
         )
-    )
+        assert msgspec.msgpack.decode(request.extra) == expected_extra
+        assert lwd_decode_message_extra(request, cloud_version) == LwdExtra()
 
-    assert lwd_decode_message_extra(request, cloud_version) == LwdExtra()
-    assert lwd_decode_message_extra(response, edge_version) == LwdExtra()
+        other_version = 6 if version == 5 else 5
+        for message in (LwdPrefixReadyNotify("r1", 8, 1), LwdCloudHeartbeat("boot-1")):
+            response = lwd_decode_cloud_to_edge(
+                lwd_encode_message(message, message_version=cloud_version)
+            )
+            assert msgspec.msgpack.decode(response.extra) == expected_extra
+            assert lwd_decode_message_extra(response, version) == LwdExtra()
+            with pytest.raises(msgspec.ValidationError):
+                lwd_decode_message_extra(response, other_version)
 
 
 def test_handshake_rejects_newer_message_version():

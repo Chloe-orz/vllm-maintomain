@@ -7,7 +7,7 @@ scheduling metadata only; tensors travel on the data plane. The control link
 treats them as opaque payloads.
 
 The message decoder reads the shared fields before the connection's codec
-decodes the required extra block. An empty extra is an encoded empty map.
+decodes the required extra block. The codec supplies its own default block.
 """
 
 import dataclasses
@@ -15,7 +15,7 @@ import json
 import logging
 from collections.abc import Callable
 from operator import attrgetter
-from typing import Any, TypeAlias, TypeVar, cast
+from typing import Any, Literal, TypeAlias, TypeVar, cast
 
 import msgspec
 
@@ -23,7 +23,7 @@ from vllm.lwd_logger import lwd_logger
 
 T = TypeVar("T")
 
-LWD_MESSAGE_VERSION = 5
+LWD_MESSAGE_VERSION = 6
 
 LWD_NOT_FINISHED = -1
 """`LwdC2eNotify.finish_reasons` value of a request still running."""
@@ -352,7 +352,21 @@ class LwdExtraV5(
     """JSON of the chat-template kwargs used by the cloud's reasoning parser."""
 
 
+class LwdExtraV6(  # type: ignore[call-arg]
+    msgspec.Struct, gc=False, omit_defaults=True, forbid_unknown_fields=True
+):
+    """Wire format for v6 extra fields."""
+
+    mrope_position_axes: Literal[0, 3]
+    """Axis count advertised by the range item, or zero without M-RoPE."""
+    image_placeholder_spans: list[int] = []
+    mrope_positions: bytes = b""
+    prefix_hit_tokens: int = 0
+    reasoning_parser_kwargs: str = ""
+
+
 _LWD_V5_EXTRA_DECODER = msgspec.msgpack.Decoder(LwdExtraV5)
+_LWD_V6_EXTRA_DECODER = msgspec.msgpack.Decoder(LwdExtraV6)
 # Use the frozen wire field list when the business object gains new fields.
 _lwd_v5_extra_values = attrgetter(*LwdExtraV5.__struct_fields__)
 
@@ -363,8 +377,29 @@ def _lwd_encode_v5_extra(extra: LwdExtra) -> bytes:
 
 def _lwd_decode_v5_extra(payload: bytes) -> LwdExtra:
     extra = _LWD_V5_EXTRA_DECODER.decode(payload)
+    return _lwd_business_extra(extra, has_mrope=extra.has_mrope)
+
+
+def _lwd_encode_v6_extra(extra: LwdExtra) -> bytes:
+    return msgspec.msgpack.encode(
+        LwdExtraV6(
+            mrope_position_axes=3 if extra.has_mrope else 0,
+            image_placeholder_spans=extra.image_placeholder_spans,
+            mrope_positions=extra.mrope_positions,
+            prefix_hit_tokens=extra.prefix_hit_tokens,
+            reasoning_parser_kwargs=extra.reasoning_parser_kwargs,
+        )
+    )
+
+
+def _lwd_decode_v6_extra(payload: bytes) -> LwdExtra:
+    extra = _LWD_V6_EXTRA_DECODER.decode(payload)
+    return _lwd_business_extra(extra, has_mrope=extra.mrope_position_axes == 3)
+
+
+def _lwd_business_extra(extra: LwdExtraV5 | LwdExtraV6, *, has_mrope: bool) -> LwdExtra:
     return LwdExtra(
-        has_mrope=extra.has_mrope,
+        has_mrope=has_mrope,
         image_placeholder_spans=extra.image_placeholder_spans,
         mrope_positions=extra.mrope_positions,
         prefix_hit_tokens=extra.prefix_hit_tokens,
@@ -382,6 +417,9 @@ class _LwdExtraCodec:
 _LWD_EXTRA_CODECS = {
     5: _LwdExtraCodec(
         _lwd_encode_v5_extra, _lwd_decode_v5_extra, _lwd_encode_v5_extra(LwdExtra())
+    ),
+    6: _LwdExtraCodec(
+        _lwd_encode_v6_extra, _lwd_decode_v6_extra, _lwd_encode_v6_extra(LwdExtra())
     ),
 }
 

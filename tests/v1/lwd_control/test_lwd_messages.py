@@ -36,6 +36,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
 _SAMPLING_PARAMS_FILE = (
     pathlib.Path(__file__).parents[3] / "vllm" / "sampling_params.py"
 )
+_LWD_TEST_V5 = 5
 
 
 @dataclasses.dataclass
@@ -96,7 +97,6 @@ def _real_fields_from_source() -> dict[str, bool]:
 
 
 def test_request_notify_round_trips_full_prompt_mrope_positions() -> None:
-    assert LWD_MESSAGE_VERSION == 5
     payload = bytes(range(24))
     decoded = lwd_decode_edge_to_cloud(
         lwd_encode_message(
@@ -189,12 +189,12 @@ def test_prefix_messages_round_trip() -> None:
             prefix_nonces=[7],
         ),
     ):
-        payload = lwd_encode_message(message)
+        payload = lwd_encode_message(message, message_version=_LWD_TEST_V5)
         decoded = lwd_decode_cloud_to_edge(payload)
         assert decoded == msgspec.structs.replace(
             message, extra=msgspec.msgpack.encode({})
         )
-        assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == LwdExtra()
+        assert lwd_decode_message_extra(decoded, _LWD_TEST_V5) == LwdExtra()
 
 
 def test_range_item_round_trips_prefix_nonce() -> None:
@@ -229,7 +229,9 @@ def test_v5_request_separates_common_fields_and_extra() -> None:
         reasoning_ended=True,
     )
 
-    payload = lwd_encode_message(message, extra=request_extra)
+    payload = lwd_encode_message(
+        message, message_version=_LWD_TEST_V5, extra=request_extra
+    )
 
     assert message.extra == b""
     assert msgspec.msgpack.decode(payload) == {
@@ -249,18 +251,18 @@ def test_v5_request_separates_common_fields_and_extra() -> None:
     }
     decoded = lwd_decode_edge_to_cloud(memoryview(payload))
     assert isinstance(decoded, LwdRequestNotify)
-    assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == request_extra
+    assert lwd_decode_message_extra(decoded, _LWD_TEST_V5) == request_extra
 
 
 def test_v5_sends_and_decodes_empty_extra() -> None:
     message = LwdRequestNotify("r1", 8)
 
-    payload = lwd_encode_message(message)
+    payload = lwd_encode_message(message, message_version=_LWD_TEST_V5)
 
     assert msgspec.msgpack.decode(payload)["extra"] == msgspec.msgpack.encode({})
     decoded = lwd_decode_edge_to_cloud(payload)
     assert isinstance(decoded, LwdRequestNotify)
-    assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == LwdExtra()
+    assert lwd_decode_message_extra(decoded, _LWD_TEST_V5) == LwdExtra()
 
 
 def test_v5_range_item_carries_its_own_extra() -> None:
@@ -273,7 +275,7 @@ def test_v5_range_item_carries_its_own_extra() -> None:
         ],
     )
 
-    payload = lwd_encode_message(message)
+    payload = lwd_encode_message(message, message_version=_LWD_TEST_V5)
 
     assert message.items[1].extra is range_extra
     assert msgspec.msgpack.decode(payload)["items"] == [
@@ -296,7 +298,7 @@ def test_v5_range_item_carries_its_own_extra() -> None:
     ]
     decoded = lwd_decode_edge_to_cloud(payload)
     assert isinstance(decoded, LwdRangeNotify)
-    assert lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION) == LwdExtra()
+    assert lwd_decode_message_extra(decoded, _LWD_TEST_V5) == LwdExtra()
     item_extra = decoded.items[1].extra
     assert isinstance(item_extra, bytes)
     assert msgspec.msgpack.decode(item_extra) == {
@@ -305,7 +307,16 @@ def test_v5_range_item_carries_its_own_extra() -> None:
     }
 
 
-def test_v5_logs_range_item_wire_fields(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize(
+    ("version", "mrope_field", "mrope_value"),
+    [(5, "has_mrope", True), (6, "mrope_position_axes", 3)],
+)
+def test_range_item_logs_versioned_wire_fields(
+    caplog: pytest.LogCaptureFixture,
+    version: int,
+    mrope_field: str,
+    mrope_value: int | bool,
+) -> None:
     item = LwdRangeItem(
         "r1", 0, 8, extra=LwdExtra(has_mrope=True, mrope_positions=b"hidden-data")
     )
@@ -314,17 +325,23 @@ def test_v5_logs_range_item_wire_fields(caplog: pytest.LogCaptureFixture) -> Non
     lwd_logger.addHandler(caplog.handler)
     try:
         with caplog.at_level(logging.DEBUG, logger=lwd_logger.name):
-            payload = lwd_encode_message(message, message_version=5)
+            payload = lwd_encode_message(message, message_version=version)
             decoded = lwd_decode_edge_to_cloud(payload)
-            lwd_decode_message_extra(decoded, 5)
+            lwd_decode_message_extra(decoded, version)
     finally:
         lwd_logger.removeHandler(caplog.handler)
 
+    wire_item = msgspec.msgpack.decode(payload)["items"][0]
+    assert msgspec.msgpack.decode(wire_item["extra"]) == {
+        mrope_field: mrope_value,
+        "mrope_positions": b"hidden-data",
+    }
+    expected_values = {mrope_field: mrope_value}
     for direction in ("edge encode", "cloud decode"):
         assert any(
-            f"{direction} LwdRangeItem version=5 request_id='r1'" in line
-            and "extra_fields=['has_mrope', 'mrope_positions']" in line
-            and "extra_values={'has_mrope': True}" in line
+            f"{direction} LwdRangeItem version={version} request_id='r1'" in line
+            and f"extra_fields={[mrope_field, 'mrope_positions']}" in line
+            and f"extra_values={expected_values}" in line
             for line in caplog.messages
         )
     assert "hidden-data" not in caplog.text
@@ -337,7 +354,7 @@ def test_v5_rejects_unencoded_range_item_extra() -> None:
 
     with pytest.raises(msgspec.ValidationError, match="extra"):
         message = lwd_decode_edge_to_cloud(payload)
-        lwd_decode_message_extra(message, LWD_MESSAGE_VERSION)
+        lwd_decode_message_extra(message, _LWD_TEST_V5)
 
 
 @pytest.mark.parametrize(
@@ -380,7 +397,7 @@ def test_v5_extra_is_decoded_after_shared_fields() -> None:
     assert (message.request_id, message.num_prompt_tokens) == ("r1", 8)
     assert message.extra == b"\xc1"
     with pytest.raises(msgspec.DecodeError):
-        lwd_decode_message_extra(message, LWD_MESSAGE_VERSION)
+        lwd_decode_message_extra(message, _LWD_TEST_V5)
 
 
 def test_v5_rejects_missing_extra() -> None:
@@ -388,7 +405,7 @@ def test_v5_rejects_missing_extra() -> None:
     message = lwd_decode_edge_to_cloud(payload)
 
     with pytest.raises(msgspec.ValidationError, match="Missing required LWD extra"):
-        lwd_decode_message_extra(message, LWD_MESSAGE_VERSION)
+        lwd_decode_message_extra(message, _LWD_TEST_V5)
 
 
 def test_v5_validates_range_item_extra() -> None:
@@ -398,12 +415,12 @@ def test_v5_validates_range_item_extra() -> None:
     decoded = lwd_decode_edge_to_cloud(msgspec.msgpack.encode(message))
 
     with pytest.raises(msgspec.DecodeError):
-        lwd_decode_message_extra(decoded, LWD_MESSAGE_VERSION)
+        lwd_decode_message_extra(decoded, _LWD_TEST_V5)
 
 
 def test_v5_enforces_direction() -> None:
     message = LwdAbortNotify("r1")
-    payload = lwd_encode_message(message)
+    payload = lwd_encode_message(message, message_version=_LWD_TEST_V5)
 
     with pytest.raises(msgspec.ValidationError):
         lwd_decode_cloud_to_edge(payload)
