@@ -14,13 +14,13 @@ import dataclasses
 import json
 from collections.abc import Callable
 from operator import attrgetter
-from typing import Any, TypeAlias, TypeVar, cast
+from typing import Any, Literal, TypeAlias, TypeVar, cast
 
 import msgspec
 
 T = TypeVar("T")
 
-LWD_MESSAGE_VERSION = 5
+LWD_MESSAGE_VERSION = 6
 
 LWD_NOT_FINISHED = -1
 """`LwdC2eNotify.finish_reasons` value of a request still running."""
@@ -349,7 +349,21 @@ class LwdExtraV5(
     """JSON of the chat-template kwargs used by the cloud's reasoning parser."""
 
 
+class LwdExtraV6(  # type: ignore[call-arg]
+    msgspec.Struct, gc=False, omit_defaults=True, forbid_unknown_fields=True
+):
+    """Test-branch wire format with a required compatibility probe."""
+
+    compat_test_probe: Literal["v6-extra"]
+    has_mrope: bool = False
+    image_placeholder_spans: list[int] = []
+    mrope_positions: bytes = b""
+    prefix_hit_tokens: int = 0
+    reasoning_parser_kwargs: str = ""
+
+
 _LWD_V5_EXTRA_DECODER = msgspec.msgpack.Decoder(LwdExtraV5)
+_LWD_V6_EXTRA_DECODER = msgspec.msgpack.Decoder(LwdExtraV6)
 # Use the frozen wire field list when the business object gains new fields.
 _lwd_v5_extra_values = attrgetter(*LwdExtraV5.__struct_fields__)
 
@@ -359,7 +373,18 @@ def _lwd_encode_v5_extra(extra: LwdExtra) -> bytes:
 
 
 def _lwd_decode_v5_extra(payload: bytes) -> LwdExtra:
-    extra = _LWD_V5_EXTRA_DECODER.decode(payload)
+    return _lwd_business_extra(_LWD_V5_EXTRA_DECODER.decode(payload))
+
+
+def _lwd_encode_v6_extra(extra: LwdExtra) -> bytes:
+    return msgspec.msgpack.encode(LwdExtraV6("v6-extra", *_lwd_v5_extra_values(extra)))
+
+
+def _lwd_decode_v6_extra(payload: bytes) -> LwdExtra:
+    return _lwd_business_extra(_LWD_V6_EXTRA_DECODER.decode(payload))
+
+
+def _lwd_business_extra(extra: LwdExtraV5 | LwdExtraV6) -> LwdExtra:
     return LwdExtra(
         has_mrope=extra.has_mrope,
         image_placeholder_spans=extra.image_placeholder_spans,
@@ -379,6 +404,9 @@ class _LwdExtraCodec:
 _LWD_EXTRA_CODECS = {
     5: _LwdExtraCodec(
         _lwd_encode_v5_extra, _lwd_decode_v5_extra, _lwd_encode_v5_extra(LwdExtra())
+    ),
+    6: _LwdExtraCodec(
+        _lwd_encode_v6_extra, _lwd_decode_v6_extra, _lwd_encode_v6_extra(LwdExtra())
     ),
 }
 
