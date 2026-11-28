@@ -92,16 +92,17 @@ the same codec, including empty blocks.
 
 ## Mixed-version communication test
 
-The `通信测试分支` branch has two test points. Its parent commit is the
-redesigned v5 baseline. Its tip advertises v6 and can read and write both
-formats. The v6 format adds a required `compat_test_probe` in `extra` so
-an accidental v6 reply to a v5 edge fails the v5 decoder.
+The `test/lwd-communication-v5-v6` branch has two test points. The v5
+baseline uses the redesigned v5 format. The v6 test commit advertises v6
+and can read and write both formats. The v6 format adds a required
+`compat_test_probe` in `extra` so an accidental v6 reply to a v5 edge
+fails the v5 decoder.
 
 From the test branch, prepare separate checkouts for the two runtimes.
 
 ```bash
-git worktree add --detach ../lwd-edge-v5 HEAD^
-git worktree add --detach ../lwd-cloud-v6 HEAD
+git worktree add --detach ../lwd-edge-v5 b402e02bc361296857b2163daddb9fca4f0c1ae5
+git worktree add --detach ../lwd-cloud-v6 b444a563272aad70c5726ab598fd3b0de27fd269
 ```
 
 Run the focused CPU suite in the v6 checkout.
