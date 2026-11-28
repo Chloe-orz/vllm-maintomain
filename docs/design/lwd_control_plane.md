@@ -70,9 +70,31 @@ The link passes business payloads through as bytes. The only coupling between th
 | cloud → edge | `LwdCloudParamsNotify` | scheduling limits the edge must match |
 | cloud → edge | `LwdC2eNotify` | per-step hidden size, token ranks, accepted counts, finish reasons, data-plane seqno |
 
-The business messages are ported from the old branch. Their fields are owned jointly with the scheduler; changes other than appending a field with a default bump `LWD_MESSAGE_VERSION`. Link messages use map encoding, so a peer on another link version still decodes the hello and receives an explicit reject.
+Business messages use tagged MessagePack structs with shared fields and a
+required `extra` byte string. The sender fills an unused `extra` with an
+encoded empty map for the connection's message version. The receiver reads
+the shared fields first and then always decodes `extra` using the connection's
+schema. Both peers deploy the v5 wire change together.
+The link messages keep their own map encoding for handshake and rejection.
+
+```mermaid
+flowchart LR
+    Payload["Business payload"] --> Message["Decode tagged message and shared fields"]
+    Message --> Extra["Decode extra using the connection version"]
+    Extra --> Dispatch["Dispatch validated message"]
+```
+
+The engine supplies message-level `LwdExtra` values alongside the message.
+Each `LwdRangeItem` carries its own `LwdExtra` values during assembly. The
+sender encodes both levels using the connection's version and writes the
+resulting bytes into each `extra` field. The receiver decodes each block with
+the same codec, including empty blocks.
 
 ## Handshake
+
+The edge advertises its message version in `Hello`. The cloud accepts a
+version it supports and keeps it in that edge's session. Both peers use
+that version for business messages sent and received on the connection.
 
 ```mermaid
 sequenceDiagram

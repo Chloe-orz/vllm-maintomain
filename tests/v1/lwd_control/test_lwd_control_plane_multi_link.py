@@ -22,6 +22,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdEdgeControlPlaneSpec,
     LwdHandshakeError,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_MESSAGE_VERSION
 
 _LWD_TEST_HOST = "127.0.0.1"
 _LWD_TEST_PORTS = (15660, 15661, 15662)
@@ -87,8 +88,13 @@ def test_edge_serves_every_cloud_dp_rank(monkeypatch: pytest.MonkeyPatch) -> Non
     try:
         peers = edge.wait_until_ready(_LWD_WAIT_S)
         connections = tuple(sorted(peers))
-        assert [connection.dp_rank for connection in connections] == [0, 1]
+        assert [connection.dp_idx for connection in connections] == [0, 1]
         assert [r.peers for r in recorders] == [[p] for p in peers.values()]
+        for connection, cloud, recorder in zip(
+            connections, clouds, recorders, strict=True
+        ):
+            assert edge.message_version(peers[connection]) == LWD_MESSAGE_VERSION
+            assert cloud.message_version(recorder.peers[0]) == LWD_MESSAGE_VERSION
 
         cloud_touch = []
         for cloud in clouds:

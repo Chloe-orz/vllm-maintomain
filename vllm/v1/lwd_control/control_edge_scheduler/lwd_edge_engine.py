@@ -54,6 +54,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdC2eNotify,
     LwdCloudParamsNotify,
     LwdEdgeToCloudMessage,
+    LwdExtra,
     LwdMessage,
     LwdPrefixReadyNotify,
     LwdRefillNotify,
@@ -218,7 +219,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             == (peer.instance_id, peer.dp_rank)
         ).connection_id
 
-    def _lwd_dispatch_message(self, peer: LwdPeer, msg: LwdMessage) -> bool:
+    def _lwd_dispatch_message(
+        self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
+    ) -> bool:
         """Cloud limits -> record and wake the startup wait; c2e -> scheduler
         notify queue + WAKEUP; anything else is unknown."""
         if isinstance(msg, LwdCloudParamsNotify):
@@ -265,13 +268,17 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         lwd_logger.info("[cloud-params] %s limits verified: %s", dp_idx, local)
 
     def _lwd_send_to_cloud(
-        self, dp_idx: LwdConnectionId, message: LwdEdgeToCloudMessage
+        self,
+        dp_idx: LwdConnectionId,
+        message: LwdEdgeToCloudMessage,
+        *,
+        extra: LwdExtra | None = None,
     ) -> None:
         """Send to one cloud DP rank, retrying a full outbound queue; raises
         once the retries run out instead of losing the message."""
         cloud = self._lwd_clouds[dp_idx]
         for attempt in range(_LWD_SEND_RETRY_STEPS):
-            if self._lwd_send(cloud, message):
+            if self._lwd_send(cloud, message, extra=extra):
                 return
             time.sleep(_LWD_SEND_RETRY_INTERVAL_S * (attempt + 1))
         raise RuntimeError(
@@ -486,6 +493,12 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             )
         )
         metadata = self.scheduler.lwd_model_family.request_metadata(request)
+        extra = LwdExtra(
+            image_placeholder_spans=metadata.image_placeholder_spans,
+            mrope_positions=self.scheduler.lwd_mrope_positions(request.request_id),
+            prefix_hit_tokens=request.num_computed_tokens,
+            reasoning_parser_kwargs=reasoning_parser_kwargs,
+        )
         self._lwd_send_to_cloud(
             dp_idx,
             LwdRequestNotify(
@@ -503,9 +516,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                         and self.lwd_config.coordination.placement_only
                     )
                 ),
-                prefix_hit_tokens=request.num_computed_tokens,
-                mrope_positions=self.scheduler.lwd_mrope_positions(request.request_id),
-                image_placeholder_spans=metadata.image_placeholder_spans,
                 structured_outputs=(
                     ""
                     if sampling_params.structured_outputs is None
@@ -514,9 +524,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     )
                 ),
                 reasoning_ended=reasoning_ended,
-                reasoning_parser_kwargs=reasoning_parser_kwargs,
                 **values,
             ),
+            extra=extra,
         )
 
     def _lwd_finish_request(self, request: Request) -> None:

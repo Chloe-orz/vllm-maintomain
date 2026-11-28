@@ -20,7 +20,10 @@ from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
     LwdRunnerKind,
     lwd_edge_identity,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_MESSAGE_VERSION
+from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
+    LWD_MESSAGE_VERSION,
+    lwd_supports_message_version,
+)
 
 
 class LwdHandshakeError(RuntimeError):
@@ -110,6 +113,7 @@ class _LwdEdgeSession:
     peer: LwdPeer
     identity: bytes
     session_id: str
+    message_version: int
     last_seen: float = field(default_factory=time.monotonic)
 
 
@@ -130,6 +134,7 @@ class LwdCloudHandshake:
         self._expected_edge_ids = frozenset(expected_edge_ids)
         self._runner_kind = runner_kind
         self._sessions_by_identity: dict[bytes, _LwdEdgeSession] = {}
+        # The IO thread replaces this map so the engine can read session versions.
         self._sessions_by_peer: dict[LwdPeer, _LwdEdgeSession] = {}
 
     def peer_of(self, identity: bytes) -> LwdPeer | None:
@@ -139,6 +144,10 @@ class LwdCloudHandshake:
     def identity_of(self, peer: LwdPeer) -> bytes | None:
         session = self._sessions_by_peer.get(peer)
         return session.identity if session is not None else None
+
+    def message_version_of(self, peer: LwdPeer) -> int | None:
+        session = self._sessions_by_peer.get(peer)
+        return session.message_version if session is not None else None
 
     def on_hello(
         self, identity: bytes, hello: LwdLinkHello
@@ -156,11 +165,17 @@ class LwdCloudHandshake:
             # authenticate as this peer.
             self._sessions_by_identity.pop(previous.identity, None)
         elif previous is not None:
+            if previous.message_version != hello.message_version:
+                return LwdCloudHandshakeDecision(
+                    LwdLinkReject("message version changed within an existing session")
+                )
             previous.last_seen = time.monotonic()
             return LwdCloudHandshakeDecision(self._accept(hello))
-        session = _LwdEdgeSession(peer, identity, hello.session_id)
+        session = _LwdEdgeSession(
+            peer, identity, hello.session_id, hello.message_version
+        )
         self._sessions_by_identity[identity] = session
-        self._sessions_by_peer[peer] = session
+        self._sessions_by_peer = self._sessions_by_peer | {peer: session}
         return LwdCloudHandshakeDecision(self._accept(hello), registered=peer)
 
     def _mismatch_reason(self, identity: bytes, hello: LwdLinkHello) -> str | None:
@@ -174,10 +189,13 @@ class LwdCloudHandshake:
                 f"link protocol version {hello.link_version} != cloud "
                 f"{LWD_LINK_PROTOCOL_VERSION}"
             )
-        if hello.message_version != LWD_MESSAGE_VERSION:
+        if (
+            hello.message_version > LWD_MESSAGE_VERSION
+            or not lwd_supports_message_version(hello.message_version)
+        ):
             return (
-                f"message version {hello.message_version} != cloud "
-                f"{LWD_MESSAGE_VERSION}"
+                f"unsupported message version {hello.message_version} "
+                f"on cloud {LWD_MESSAGE_VERSION}"
             )
         if hello.dp_rank != self._dp_rank:
             return (
@@ -199,9 +217,12 @@ class LwdCloudHandshake:
             session.last_seen = time.monotonic()
 
     def drop_peer(self, peer: LwdPeer) -> bytes | None:
-        session = self._sessions_by_peer.pop(peer, None)
+        session = self._sessions_by_peer.get(peer)
         if session is None:
             return None
+        sessions = self._sessions_by_peer.copy()
+        del sessions[peer]
+        self._sessions_by_peer = sessions
         self._sessions_by_identity.pop(session.identity, None)
         return session.identity
 

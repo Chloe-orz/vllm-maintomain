@@ -57,6 +57,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdCloudParamsNotify,
     LwdCloudToEdgeMessage,
     LwdEdgeToCloudMessage,
+    LwdExtra,
     LwdMessage,
     LwdPrefixReadyNotify,
     LwdRangeNotify,
@@ -483,7 +484,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 "[LWD][pre-recv] hint MQ missing: pre-recv gate will never open"
             )
 
-    def _lwd_dispatch_message(self, peer: LwdPeer, msg: LwdMessage) -> bool:
+    def _lwd_dispatch_message(
+        self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
+    ) -> bool:
         """IO thread: preserve order and hand business messages to the engine."""
         if not isinstance(
             msg,
@@ -494,7 +497,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             ),
         ):
             return False
-        self.input_queue.put_nowait((EngineCoreRequestType.WAKEUP, (peer, msg)))
+        self.input_queue.put_nowait((EngineCoreRequestType.WAKEUP, (peer, msg, extra)))
         return True
 
     def _handle_client_request(
@@ -503,12 +506,12 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         if (
             request_type == EngineCoreRequestType.WAKEUP
             and isinstance(request, tuple)
-            and len(request) == 2
+            and len(request) == 3
             and isinstance(request[0], LwdPeer)
         ):
-            peer, msg = request
+            peer, msg, extra = request
             try:
-                self._lwd_handle_edge_message(peer, msg)
+                self._lwd_handle_edge_message(peer, msg, extra)
             except Exception as exc:
                 lwd_logger.exception(
                     "[LWD][cloud] ingest of %s failed", type(msg).__name__
@@ -518,7 +521,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         super()._handle_client_request(request_type, request)
 
     def _lwd_handle_edge_message(
-        self, peer: LwdPeer, msg: LwdEdgeToCloudMessage
+        self, peer: LwdPeer, msg: LwdEdgeToCloudMessage, extra: LwdExtra
     ) -> None:
         lwd_logger.info(
             "[LWD][cloud] ingest msg=%s seqno=%s",
@@ -561,7 +564,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         if isinstance(msg, LwdRequestNotify):
             self._lwd_ledger.retired_routes.pop(canonical_id, None)
             self._lwd_ledger.request_routes[canonical_id] = peer
-            self._lwd_handle_request_notify(msg)
+            self._lwd_handle_request_notify(msg, extra)
         else:
             self._lwd_handle_abort_notify(msg)
 
@@ -624,12 +627,14 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             )
         )
 
-    def _lwd_handle_request_notify(self, notify: LwdRequestNotify) -> None:
+    def _lwd_handle_request_notify(
+        self, notify: LwdRequestNotify, extra: LwdExtra
+    ) -> None:
         request_id = notify.request_id
         self._lwd_ledger.prompt_lens[request_id] = notify.num_prompt_tokens
         if notify.prefix_nonce:
             self._lwd_ledger.request_nonces[request_id] = notify.prefix_nonce
-        request = self._lwd_build_request(notify)
+        request = self._lwd_build_request(notify, extra)
         if request.use_structured_output:
             # This path constructs Request directly and therefore bypasses
             # EngineCore.preprocess_add_request, the native grammar-init hook;
@@ -685,7 +690,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def shutdown(self) -> None:
         super().shutdown()
 
-    def _lwd_build_request(self, req_notify: LwdRequestNotify) -> Request:
+    def _lwd_build_request(
+        self, req_notify: LwdRequestNotify, extra: LwdExtra
+    ) -> Request:
         """Build a placeholder request and adopt the edge's native wire hashes
         for single-instance prefix negotiation."""
         sampling_params = self._lwd_build_sampling_params(req_notify)
@@ -730,11 +737,11 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             block_hasher=block_hasher if local_hasher is not None else None,
             reasoning_ended=req_notify.reasoning_ended,
             reasoning_parser_kwargs=lwd_decode_reasoning_parser_kwargs(
-                req_notify.reasoning_parser_kwargs
+                extra.reasoning_parser_kwargs
             ),
         )
-        request.lwd_mrope_positions = req_notify.mrope_positions
-        request.lwd_image_placeholder_spans = list(req_notify.image_placeholder_spans)
+        request.lwd_mrope_positions = extra.mrope_positions
+        request.lwd_image_placeholder_spans = list(extra.image_placeholder_spans)
         request.lwd_prefix_nonce = req_notify.prefix_nonce
         request.lwd_wire_hashes_adopted = (
             local_hasher is not None and len(req_notify.block_hashes) == expected
