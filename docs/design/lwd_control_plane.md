@@ -93,17 +93,21 @@ the same codec, including empty blocks.
 
 ## Mixed-version communication test
 
-The `通信测试分支` branch has two test points. Its parent commit is the
-redesigned v5 baseline. Its tip advertises v6 and can read and write both
+The `test/lwd-communication-v5-v6` branch has two test points. The v5
+edge uses the redesigned v5 format. The v6 cloud can read and write both
 formats. On the wire, v6 replaces `has_mrope` with
 `mrope_position_axes`. The value is 3 for an M-RoPE range item and 0
 without that flag. The other fields retain their wire types.
 
+Both test points build on vLLM PR #117 (`7182eb8`). Both hosts use the
+matching vllm-ascend PR #74 (`7fa0b7b`).
+
 From the test branch, prepare separate checkouts for the two runtimes.
 
 ```bash
-git worktree add --detach ../lwd-edge-v5 HEAD^
-git worktree add --detach ../lwd-cloud-v6 HEAD
+git worktree add --detach ../lwd-edge-v5 c37d2b2afcec3386029a068d9708fad765f83e90
+git worktree add --detach ../lwd-cloud-v6 72fd362b2aae845abdca954260845904b81d22c5
+git -C ../vllm-ascend switch --detach 7fa0b7b336be62d5a603df1310fc495ac335e0ae
 ```
 
 Run the focused CPU suite in the v6 checkout.
@@ -118,15 +122,16 @@ For a deployment test, start the cloud from the v6 checkout and the edge
 from the v5 checkout using matching model and topology settings. Send a
 text request and a multimodal request on a model that supports M-RoPE.
 Check that the cloud registers the v5 edge as message version 5, reads the
-request and range extras, and returns a result the v5 edge can read. Repeat
-with an edge from the v6 checkout and verify that the cloud uses v6 for
-that edge. Start both hosts with `VLLM_LWD_LOG_LEVEL=DEBUG` and look for
-`[comm][wire]` in the logs. For an M-RoPE range item, the edge's encode
-line and the cloud's decode line should show the same request ID,
-`version=5`, and `extra_values={'has_mrope': True}`. A v6 edge instead
-shows `version=6` and `extra_values={'mrope_position_axes': 3}`.
-The CPU tests also check rejection of unsupported versions and the wrong
-extra format.
+request and range extras, and sends heartbeats and results the v5 edge can
+read. Repeat with an edge from the v6 checkout and verify that the cloud
+uses v6 for that edge.
+
+Start both hosts with `VLLM_LWD_LOG_LEVEL=DEBUG`. For an M-RoPE range item,
+look for `[comm][wire]` in each log. The edge's encode line and the cloud's
+decode line show the same request ID, `version=5`, and
+`extra_values={'has_mrope': True}`. On a v6 connection, both lines show
+`version=6` and `extra_values={'mrope_position_axes': 3}`. The CPU tests
+also check rejection of unsupported versions and the wrong extra format.
 
 ## Handshake
 
