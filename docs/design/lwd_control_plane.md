@@ -90,6 +90,37 @@ sender encodes both levels using the connection's version and writes the
 resulting bytes into each `extra` field. The receiver decodes each block with
 the same codec, including empty blocks.
 
+## Mixed-version communication test
+
+The `通信测试分支` branch has two test points. Its parent commit is the
+redesigned v5 baseline. Its tip advertises v6 and can read and write both
+formats. The v6 format adds a required `compat_test_probe` in `extra` so
+an accidental v6 reply to a v5 edge fails the v5 decoder.
+
+From the test branch, prepare separate checkouts for the two runtimes.
+
+```bash
+git worktree add --detach ../lwd-edge-v5 HEAD^
+git worktree add --detach ../lwd-cloud-v6 HEAD
+```
+
+Run the focused CPU suite in the v6 checkout.
+
+```bash
+uv run pytest -q --confcutdir=tests/v1/lwd_control \
+  tests/v1/lwd_control/test_lwd_handshake.py \
+  tests/v1/lwd_control/test_lwd_messages.py
+```
+
+For a deployment test, start the cloud from the v6 checkout and the edge
+from the v5 checkout using matching model and topology settings. Send a
+text request and a multimodal request on a model that supports M-RoPE.
+Check that the cloud registers the v5 edge as message version 5, reads the
+request and range extras, and returns a result the v5 edge can read. Repeat
+with an edge from the v6 checkout and verify that the cloud uses v6 for
+that edge. The CPU tests also check rejection of unsupported versions and
+the wrong extra format.
+
 ## Handshake
 
 The edge advertises its message version in `Hello`. The cloud accepts a
