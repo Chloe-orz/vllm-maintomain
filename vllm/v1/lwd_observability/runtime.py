@@ -13,8 +13,10 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 from vllm.config.lwd import LwdConnectionId, LwdObservabilityConfig
@@ -55,8 +57,11 @@ class LwdObservability:
         self._stopping = False
         self._snapshot_dir: Path | None = None
         self._error_reported = False
-        self._previous_excepthook = None
-        self._previous_threading_excepthook = None
+        self._previous_excepthook: (
+            Callable[[type[BaseException], BaseException, TracebackType | None], Any]
+            | None
+        ) = None
+        self._previous_threading_excepthook: Any = None
 
     @property
     def enabled(self) -> bool:
@@ -241,7 +246,6 @@ class LwdObservability:
         self, component: str, *, progress: bool = False, state: str = ""
     ) -> None:
         """Record liveness without touching files or the counter lock."""
-
         if not self._enabled:
             return
         now_ns = time.monotonic_ns()
@@ -255,7 +259,6 @@ class LwdObservability:
 
     def request_snapshot(self, reason: str) -> None:
         """Queue fatal evidence for the monitor; safe for worker callbacks."""
-
         if self._enabled:
             self._requested_incidents.put_nowait(reason)
 
@@ -288,7 +291,6 @@ class LwdObservability:
 
     def snapshot(self, reason: str) -> Path | None:
         """Write an incident on a controlled fatal path or process shutdown."""
-
         if not self._enabled or self._snapshot_dir is None:
             return None
         wall_time_ns = time.time_ns()
