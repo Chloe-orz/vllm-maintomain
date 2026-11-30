@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 from vllm.config.lwd import LwdConnectionId
 from vllm.config.lwd.topology import LwdObservabilityConfig
@@ -118,7 +119,7 @@ def test_resident_watchdog_automatically_writes_timeout_report(tmp_path):
     )
     try:
         deadline = time.monotonic() + 5.0
-        reports = []
+        reports: list[Path] = []
         while time.monotonic() < deadline and not reports:
             reports = list(tmp_path.glob("edge-0-*/watchdog-*.json"))
             time.sleep(0.05)

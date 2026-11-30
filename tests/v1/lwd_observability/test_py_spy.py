@@ -133,7 +133,7 @@ class WatchdogPySpyTest(unittest.TestCase):
                 value = stack_state()
                 value.update(wall_time_ns=1, hang_timeout_s=0.05)
                 state_path.write_text(json.dumps(value), encoding="utf-8")
-                events = []
+                events: list[str] = []
 
                 def record_dump(
                     *args, root=root, events=events, failure=failure, **kwargs

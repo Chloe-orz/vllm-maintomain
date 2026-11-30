@@ -74,7 +74,6 @@ class LwdPeerCounters:
 
     def initialize(self, connections: Iterable[LwdConnectionId]) -> None:
         """Expose every configured peer, including connections without traffic."""
-
         with self._lock:
             for connection in connections:
                 self._counters.setdefault(
@@ -90,7 +89,6 @@ class LwdPeerCounters:
         seqno: int | None = None,
     ) -> bool:
         """Update counters and report a new data seqno high watermark."""
-
         with self._lock:
             directions = self._counters.setdefault(
                 connection,

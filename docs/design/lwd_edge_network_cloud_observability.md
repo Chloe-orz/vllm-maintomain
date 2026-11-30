@@ -847,15 +847,15 @@ sequenceDiagram
 1. 默认关闭无目录、计数器、后台线程和 watchdog 子进程，默认挂死阈值为 600 秒。
 2. worker 只写状态文件，只有 EngineCore 启动 watchdog，16 个 worker 不产生 16 个 watchdog 或监听端口。
 3. 每对端、每方向计数独立，Future 重复查询不重复计数。
-3. 正常 shutdown、可控 fatal 和未捕获 Python 异常有遗言，异常 hook 在 shutdown 后恢复。
-4. stopped 状态不被 watchdog 误报为挂死，正常 shutdown 回收 watchdog。
-5. 开启后无需手动调用即可自动生成 watchdog 异常报告。
-6. 文件仍更新但单线程挂死可以被识别。
-7. 纯活动回调在业务空闲时不产生误报。
-8. sidecar 非预期 EOF 有 failure incident，正常 close 不误报。
-9. SIGKILL 后只能得到明确标记的最后状态。
-10. 所有计数和告警不改变业务行为。
-11. 真实 UCX/HCCL/NPU 和挂死故障注入仍需真机验证。
+4. 正常 shutdown、可控 fatal 和未捕获 Python 异常有遗言，异常 hook 在 shutdown 后恢复。
+5. stopped 状态不被 watchdog 误报为挂死，正常 shutdown 回收 watchdog。
+6. 开启后无需手动调用即可自动生成 watchdog 异常报告。
+7. 文件仍更新但单线程挂死可以被识别。
+8. 纯活动回调在业务空闲时不产生误报。
+9. sidecar 非预期 EOF 有 failure incident，正常 close 不误报。
+10. SIGKILL 后只能得到明确标记的最后状态。
+11. 所有计数和告警不改变业务行为。
+12. 真实 UCX/HCCL/NPU 和挂死故障注入仍需真机验证。
 
 ## 12. 后续规划
 

@@ -223,7 +223,6 @@ class PeerStateServer:
 
 def fetch_peer_state(endpoint: Mapping[str, Any], timeout_s: float) -> dict[str, Any]:
     """Fetch and identity-check one peer's current last-state snapshot."""
-
     endpoint = _validate_endpoint(endpoint)
     timeout_s = _positive_timeout(timeout_s, "peer state timeout")
     host = endpoint["host"]
@@ -288,7 +287,6 @@ def collect_peer_states(
     known_sessions: Mapping[tuple[Any, ...], str] | None = None,
 ) -> list[dict[str, Any]]:
     """Collect every peer independently, preserving endpoint order."""
-
     if (
         isinstance(max_workers, bool)
         or not isinstance(max_workers, int)
@@ -408,7 +406,6 @@ def analyze_state(
     monotonic_now_ns: int | None = None,
 ) -> dict[str, Any]:
     """Classify one persisted state without interacting with its process."""
-
     state = _mapping(state, "last state")
     if state.get("schema_version") != SCHEMA_VERSION:
         raise StateError("last state has an unsupported schema")
@@ -564,7 +561,6 @@ def dump_process_stacks(
     aggregate_state: Mapping[str, Any], output_dir: Path
 ) -> dict[str, Any]:
     """Dump the engine and every discovered worker with bounded concurrency."""
-
     if not aggregate_state.get("py_spy_enabled", False):
         return {"enabled": False}
     states = [aggregate_state]
@@ -604,7 +600,6 @@ def _discover_worker_states(
     state: Mapping[str, Any], output_dir: Path
 ) -> dict[int, tuple[dict[str, Any], Path]]:
     """Return the newest valid local state and directory for each worker rank."""
-
     workers: dict[int, tuple[dict[str, Any], Path]] = {}
     pattern = f"{state.get('role')}-{state.get('instance_id')}-*/last_state.json"
     engine_dp_indices = {
@@ -689,7 +684,6 @@ def run_watchdog(
     startup_timeout_s: float = 1800.0,
 ) -> None:
     """Monitor, persist one incident, and retain peer servers for its timeout."""
-
     started_at_ns = time.time_ns()
     startup_timeout_s = _positive_timeout(startup_timeout_s, "startup timeout")
     server: PeerStateServer | None = None

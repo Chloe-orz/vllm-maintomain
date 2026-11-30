@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from tools.lwd_observability.watchdog import (
@@ -103,7 +104,8 @@ class WatchdogTest(unittest.TestCase):
         del missing_time["wall_time_ns"]
         bad_counters = last_state()
         bad_counters["counters"] = {}
-        for state in (missing_time, bad_counters, []):
+        states: list[Any] = [missing_time, bad_counters, []]
+        for state in states:
             with self.subTest(state=state), self.assertRaises(StateError):
                 analyze_state(state)
         for timeout in (0, -1, float("nan"), float("inf")):
@@ -149,7 +151,7 @@ class ResidentWatchdogTest(unittest.TestCase):
                     self.assertTrue(list(root.glob("watchdog-*.json")))
                     return real_collect(*args, **kwargs)
 
-                errors = []
+                errors: list[Exception] = []
                 with (
                     patch(
                         "tools.lwd_observability.watchdog.PeerStateServer",
