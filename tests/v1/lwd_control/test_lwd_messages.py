@@ -313,7 +313,7 @@ def test_v5_logs_range_item_wire_fields(caplog: pytest.LogCaptureFixture) -> Non
 
     lwd_logger.addHandler(caplog.handler)
     try:
-        with caplog.at_level(logging.DEBUG, logger=lwd_logger.name):
+        with caplog.at_level(logging.INFO, logger=lwd_logger.name):
             payload = lwd_encode_message(message, message_version=5)
             decoded = lwd_decode_edge_to_cloud(payload)
             lwd_decode_message_extra(decoded, 5)
