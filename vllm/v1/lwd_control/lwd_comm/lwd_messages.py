@@ -455,7 +455,7 @@ def _lwd_log_wire_extra(
         if name in ("has_mrope", "mrope_position_axes", "prefix_hit_tokens")
         and isinstance(value, int)
     }
-    lwd_logger.debug(
+    lwd_logger.info(
         "[comm][wire] %s %s version=%d request_id=%r extra_fields=%s extra_values=%s",
         operation,
         type(message).__name__,
@@ -479,7 +479,7 @@ def lwd_encode_message(
         encode_extra(extra) if extra is not None else message.extra or empty_extra
     )
     if isinstance(message, LwdRangeNotify):
-        trace_wire = lwd_logger.isEnabledFor(logging.DEBUG)
+        trace_wire = lwd_logger.isEnabledFor(logging.INFO)
         items = []
         for item in message.items:
             fields = item.extra
@@ -493,7 +493,7 @@ def lwd_encode_message(
         message = msgspec.structs.replace(message, extra=wire_extra, items=items)
     else:
         if isinstance(message, LwdRequestNotify) and lwd_logger.isEnabledFor(
-            logging.DEBUG
+            logging.INFO
         ):
             _lwd_log_wire_extra("edge encode", message_version, message, wire_extra)
         message = msgspec.structs.replace(message, extra=wire_extra)
@@ -513,14 +513,14 @@ def lwd_decode_message_extra(message: LwdMessage, message_version: int) -> LwdEx
     wire_extra = _lwd_require_extra(message.extra)
     extra = codec.decode(wire_extra)
     if isinstance(message, LwdRangeNotify):
-        trace_wire = lwd_logger.isEnabledFor(logging.DEBUG)
+        trace_wire = lwd_logger.isEnabledFor(logging.INFO)
         for item in message.items:
             item_extra = _lwd_require_extra(item.extra)
             codec.decode(item_extra)
             if trace_wire:
                 _lwd_log_wire_extra("cloud decode", message_version, item, item_extra)
     elif isinstance(message, LwdRequestNotify) and lwd_logger.isEnabledFor(
-        logging.DEBUG
+        logging.INFO
     ):
         _lwd_log_wire_extra("cloud decode", message_version, message, wire_extra)
     return extra
