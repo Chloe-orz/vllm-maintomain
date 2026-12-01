@@ -41,6 +41,7 @@ def test_handshake_accepts_current_message_version():
 
     assert isinstance(decision.reply, LwdLinkAccept)
     assert decision.registered is not None
+    assert cloud.message_version_of(decision.registered) == LWD_MESSAGE_VERSION
 
 
 def test_handshake_rejects_stale_message_version():

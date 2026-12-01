@@ -70,7 +70,21 @@ The link passes business payloads through as bytes. The only coupling between th
 | cloud → edge | `LwdCloudParamsNotify` | scheduling limits the edge must match |
 | cloud → edge | `LwdC2eNotify` | per-step hidden size, token ranks, accepted counts, finish reasons, data-plane seqno |
 
-The business messages are ported from the old branch. Their fields are owned jointly with the scheduler; changes other than appending a field with a default bump `LWD_MESSAGE_VERSION`. Link messages use map encoding, so a peer on another link version still decodes the hello and receives an explicit reject.
+Business messages use tagged MessagePack structs and carry a required `extra`
+byte string. The direction and the connection's message version select the
+extra format. The new v5 format requires both peers to use this layout. An
+unused v5 `extra`, including those in cloud replies, is an encoded empty map.
+Each range item has its own `extra`. The receiver reads the shared fields
+before decoding the extra fields and validates the items individually.
+
+When adding a version, register the format of each direction. An unchanged
+direction can reuse its existing format. Keep the shared fields and the
+registrations of earlier supported versions stable. Formats that change a
+value's representation can define `from_lwd_extra()` and `to_lwd_extra()` to
+convert it while keeping MessagePack in the existing message functions.
+
+See the [LWD message protocol design](lwd_message_protocol.md) for the field
+inventory, send and receive paths, and version registration.
 
 ## Handshake
 
@@ -81,7 +95,7 @@ sequenceDiagram
     loop every hello retry interval until answered
         E->>C: LwdLinkHello(versions, instance_id, dp_rank, dp_size, session_id)
     end
-    alt versions, DP rank, DP size and identity match, slot free
+    alt link is compatible, message version is supported, and identity and DP match
         C-->>E: LwdLinkAccept(cloud instance_id, echoed session_id)
         Note over E,C: both sides report on_peer_up; payloads flow
     else mismatch, or the slot is taken
@@ -92,6 +106,8 @@ sequenceDiagram
 
 - The edge DEALER sets `IMMEDIATE`, so a hello sent while the cloud is unreachable fails at once and is retried on the next tick. The start order of edge and cloud does not matter.
 - The cloud answers a retried hello of the registered session with another accept.
+- The cloud stores the edge's supported message version in its session. Both
+  sides use that version for requests and replies on the connection.
 - A cloud DP rank can serve multiple edge instances. Each instance and DP rank has its own registered identity and ROUTER session.
 - A hello from an already registered edge instance and DP rank with a new session id comes from another process with the same configuration: a duplicate edge, or a restarted one. Peer loss is not detected yet, so the cloud cannot tell them apart; it rejects the new session, names the registered session, and asks to fix the deployment or restart the cloud.
 

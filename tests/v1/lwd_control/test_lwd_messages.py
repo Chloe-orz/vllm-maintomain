@@ -6,13 +6,16 @@ import dataclasses
 import json
 import pathlib
 
+import msgspec
 import pytest
 
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LWD_MESSAGE_VERSION,
     LwdAbortNotify,
     LwdC2eNotify,
+    LwdCloudHeartbeat,
     LwdCloudParamsNotify,
+    LwdExtra,
     LwdPrefixReadyNotify,
     LwdRangeItem,
     LwdRangeNotify,
@@ -92,34 +95,36 @@ def _real_fields_from_source() -> dict[str, bool]:
 def test_request_notify_round_trips_full_prompt_mrope_positions() -> None:
     assert LWD_MESSAGE_VERSION == 5
     payload = bytes(range(24))
-    decoded = lwd_decode_edge_to_cloud(
+    decoded, extra = lwd_decode_edge_to_cloud(
         lwd_encode_message(
             LwdRequestNotify(
                 request_id="r1",
                 num_prompt_tokens=1,
                 prefix_nonce=7,
                 skip_reading_prefix_cache=True,
-                mrope_positions=payload,
-            )
-        )
+            ),
+            extra=LwdExtra(mrope_positions=payload),
+        ),
+        message_version=LWD_MESSAGE_VERSION,
     )
     assert isinstance(decoded, LwdRequestNotify)
     assert decoded.prefix_nonce == 7
     assert decoded.skip_reading_prefix_cache
-    assert decoded.mrope_positions == payload
+    assert extra.mrope_positions == payload
     assert decoded.structured_outputs == ""
 
 
 def test_request_notify_round_trips_structured_outputs() -> None:
     wire = lwd_encode_structured_outputs(_WireStructuredOutputsParams(regex="[0-9]+"))
-    decoded = lwd_decode_edge_to_cloud(
+    decoded, _ = lwd_decode_edge_to_cloud(
         lwd_encode_message(
             LwdRequestNotify(
                 request_id="r1",
                 num_prompt_tokens=1,
                 structured_outputs=wire,
             )
-        )
+        ),
+        message_version=LWD_MESSAGE_VERSION,
     )
     assert isinstance(decoded, LwdRequestNotify)
     assert decoded.structured_outputs == wire
@@ -127,19 +132,22 @@ def test_request_notify_round_trips_structured_outputs() -> None:
 
 def test_request_notify_round_trips_reasoning_metadata() -> None:
     kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
-    decoded = lwd_decode_edge_to_cloud(
+    decoded, extra = lwd_decode_edge_to_cloud(
         lwd_encode_message(
             LwdRequestNotify(
                 request_id="r1",
                 num_prompt_tokens=1,
                 reasoning_ended=True,
-                reasoning_parser_kwargs=lwd_encode_reasoning_parser_kwargs(kwargs),
-            )
-        )
+            ),
+            extra=LwdExtra(
+                reasoning_parser_kwargs=lwd_encode_reasoning_parser_kwargs(kwargs)
+            ),
+        ),
+        message_version=LWD_MESSAGE_VERSION,
     )
     assert isinstance(decoded, LwdRequestNotify)
     assert decoded.reasoning_ended is True
-    assert lwd_decode_reasoning_parser_kwargs(decoded.reasoning_parser_kwargs) == kwargs
+    assert lwd_decode_reasoning_parser_kwargs(extra.reasoning_parser_kwargs) == kwargs
 
 
 def test_reasoning_parser_kwargs_encode_decode_defaults() -> None:
@@ -160,6 +168,7 @@ def test_prefix_messages_round_trip() -> None:
     )
     for message in (
         params,
+        LwdCloudHeartbeat("boot-1"),
         LwdPrefixReadyNotify("r1", 32, 7),
         LwdRefillNotify("r1", 16, 32, prefix_nonce=7),
         LwdC2eNotify(
@@ -170,25 +179,63 @@ def test_prefix_messages_round_trip() -> None:
             prefix_nonces=[7],
         ),
     ):
-        assert lwd_decode_cloud_to_edge(lwd_encode_message(message)) == message
+        decoded, extra = lwd_decode_cloud_to_edge(
+            lwd_encode_message(message), message_version=LWD_MESSAGE_VERSION
+        )
+        assert decoded == msgspec.structs.replace(
+            message, extra=msgspec.msgpack.encode({})
+        )
+        assert extra == LwdExtra()
 
 
 def test_range_item_round_trips_prefix_nonce() -> None:
     message = LwdRangeNotify(
         seqno=3,
-        items=[LwdRangeItem("r1", 16, 8, is_refill=True, prefix_nonce=7)],
+        items=[
+            LwdRangeItem("r1", 16, 8, is_refill=True, prefix_nonce=7),
+            LwdRangeItem("r2", 0, 8, extra=LwdExtra(has_mrope=True)),
+        ],
     )
 
-    decoded = lwd_decode_edge_to_cloud(lwd_encode_message(message))
+    decoded, extra = lwd_decode_edge_to_cloud(
+        lwd_encode_message(message), message_version=LWD_MESSAGE_VERSION
+    )
 
     assert isinstance(decoded, LwdRangeNotify)
     assert decoded.items[0].prefix_nonce == 7
+    assert decoded.items[0].extra == msgspec.msgpack.encode({})
+    assert decoded.items[1].extra == msgspec.msgpack.encode({"has_mrope": True})
+    assert extra == LwdExtra()
 
-    abort = lwd_decode_edge_to_cloud(
-        lwd_encode_message(LwdAbortNotify("r1", prefix_nonce=7))
+    abort, _ = lwd_decode_edge_to_cloud(
+        lwd_encode_message(LwdAbortNotify("r1", prefix_nonce=7)),
+        message_version=LWD_MESSAGE_VERSION,
     )
     assert isinstance(abort, LwdAbortNotify)
     assert abort.prefix_nonce == 7
+
+
+@pytest.mark.parametrize("extra", [b"", msgspec.msgpack.encode({"has_mrope": True})])
+def test_v5_cloud_to_edge_rejects_invalid_extra(extra: bytes) -> None:
+    payload = msgspec.msgpack.encode(
+        {"type": "LwdCloudHeartbeat", "boot_id": "boot-1", "extra": extra}
+    )
+    with pytest.raises(msgspec.ValidationError):
+        lwd_decode_cloud_to_edge(payload, message_version=LWD_MESSAGE_VERSION)
+
+
+def test_v5_range_rejects_an_item_without_extra() -> None:
+    payload = msgspec.msgpack.encode(
+        {
+            "type": "LwdRangeNotify",
+            "seqno": 3,
+            "extra": msgspec.msgpack.encode({}),
+            "items": [{"request_id": "r1", "offset": 0, "num_tokens": 8}],
+        }
+    )
+
+    with pytest.raises(msgspec.ValidationError, match="item extra"):
+        lwd_decode_edge_to_cloud(payload, message_version=LWD_MESSAGE_VERSION)
 
 
 def test_structured_outputs_envelope_keeps_private_fields_out() -> None:

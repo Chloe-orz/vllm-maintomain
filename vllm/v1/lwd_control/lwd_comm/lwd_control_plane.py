@@ -547,6 +547,14 @@ class LwdControlPlane(ABC):
             "[LWD][control-plane] %s: peer %s down: %s", self._label, peer, reason
         )
 
+    def message_version(self, peer: LwdPeer) -> int:
+        """Return the business message version of a registered peer."""
+        if peer in self._registered_peers:
+            version = self._handshake_message_version(peer)
+            if version is not None:
+                return version
+        raise LwdPeerNotRegisteredError(f"[LWD] {peer} has not completed the handshake")
+
     def _register_peer(self, peer: LwdPeer) -> None:
         self._registered_peers.add(peer)
         assert self._listener is not None
@@ -558,6 +566,9 @@ class LwdControlPlane(ABC):
             self._listener.on_fatal(reason)
 
     # ------------------------------------------------------------ role hooks
+
+    @abstractmethod
+    def _handshake_message_version(self, peer: LwdPeer) -> int | None: ...
 
     @abstractmethod
     def _create_transport(self) -> LwdControlTransport: ...
@@ -898,6 +909,13 @@ class LwdEdgeControlPlane(LwdControlPlane):
             )
             self._register_peer(cloud)
 
+    def _handshake_message_version(self, peer: LwdPeer) -> int | None:
+        connection = LwdConnectionId(
+            self.spec.instance_id, peer.instance_id, peer.dp_rank
+        )
+        handshake = self._handshakes.get(connection)
+        return handshake.hello.message_version if handshake is not None else None
+
     def _fail_handshake(self, reason: str) -> None:
         logger.error(
             "[LWD][control-plane] %s: handshake failed: %s", self._label, reason
@@ -1020,6 +1038,9 @@ class LwdCloudControlPlane(LwdControlPlane):
                 msg.session_id,
             )
             self._register_peer(decision.registered)
+
+    def _handshake_message_version(self, peer: LwdPeer) -> int | None:
+        return self._handshake.message_version_of(peer)
 
     def _reply(
         self,
