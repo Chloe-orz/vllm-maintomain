@@ -193,7 +193,8 @@ _lwd_send(peer, message)                       │  _lwd_send(peer, message, ext
 lwd_encode_message(message)                    │  lwd_encode_message(message, message_version=version, extra=...)
   │                                            │    ├─ 按消息类确定方向，再用 _lwd_extra_format(version, direction) 取格式类
   │                                            │    ├─ 将每块 extra 的字段填进所选格式类，用 msgspec.msgpack.encode() 写成字节
-  │                                            │    │  把字节填回消息或输入段的 extra。extra 里没有值时，按格式的默认值发
+  │                                            │    │  每条消息、每个输入段都要带 extra。
+  │                                            │    │  内容有值就编码进去，内容为空就发 {} 编成的字节。
   └─ msgspec.msgpack.encode(message)           │    └─ msgspec.msgpack.encode(message)  连同固定字段编码整包
   ↓                                            │    ↓
 _lwd_sender.send(peer, payload)  入队          │  _lwd_sender.send(peer, payload)  入队
