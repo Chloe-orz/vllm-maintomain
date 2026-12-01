@@ -4,6 +4,13 @@
 
 本轮改的是 ZeroMQ 上的业务控制消息。UP 和 DOWN 张量走部署配置指定的数据面，`device` 使用 HCCL，`host` 使用 UCX。同一连接的边云仍要配套部署模型、权重切分、tokenizer、runner 和张量格式。 [控制面设计](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/docs/design/lwd_control_plane.md) · [数据面设计](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/docs/design/lwd_host_data_plane.md#L3-L14)
 
+评审意见：
+通信版本兼容改造的遗留问题
+1. 梳理lwd_message中现存字段，列出对应字段作用。划分当前版本的固定字段+可变字段（修正：reasoning_parser_kwargs应放到固定字段里面）
+2. 提取extra字段后，按照当前通信请求是否需要该字段来解析（设计类似列表[1 1 1 0 0 0 1 1 1 1]，1解析0不解析），而不是单独按版本选给每个版本维护对应的字段
+3. 验证：以dsv4为例，让一些字段不解析，边为老版本，云为新版本，看是否能够正常跨版本通信。
+
+
 ## 1. 改造基线
 
 | 用途 | 提交和分支 |
