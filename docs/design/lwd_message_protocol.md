@@ -23,7 +23,7 @@
 
 | 消息 / 方向 | 固定字段 | 可变字段 | 作用或需要继续考虑的点 |
 | --- | --- | --- | --- |
-| `LwdRequestNotify` · 边 → 云 | **21 个**。<br>请求信息：`request_id`、`num_prompt_tokens`。<br>生成与停止：`max_tokens`、`min_tokens`、`ignore_eos`、`stop_token_ids`、`eos_token_id`。<br>采样：`temperature`、`top_p`、`top_k`、`min_p`、`seed`、`repetition_penalty`、`presence_penalty`、`frequency_penalty`。<br>缓存：`block_hashes`、`prefix_hit_tokens`、`prefix_nonce`、`skip_reading_prefix_cache`。<br>输出控制：`structured_outputs`、`reasoning_ended`。 | `image_placeholder_spans`、`mrope_positions`、`reasoning_parser_kwargs` | 登记请求并告诉云端怎么生成。约束解码的规则和初始思考状态是固定字段，模型或聊天模板交给推理解析器的附加参数走 `extra`。 [请求定义](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L62-L102) · [边端填写扩展](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L983-L1029) |
+| `LwdRequestNotify` · 边 → 云 | **21 个**。<br>请求信息：`request_id`、`num_prompt_tokens`。<br>生成与停止：`max_tokens`、`min_tokens`、`ignore_eos`、`stop_token_ids`、`eos_token_id`。<br>采样：`temperature`、`top_p`、`top_k`、`min_p`、`seed`、`repetition_penalty`、`presence_penalty`、`frequency_penalty`。<br>缓存：`block_hashes`、`prefix_hit_tokens`、`prefix_nonce`、`skip_reading_prefix_cache`。<br>输出控制：`structured_outputs`、`reasoning_ended`。 | `image_placeholder_spans`、`mrope_positions`、`reasoning_parser_kwargs` | 登记请求并告诉云端怎么生成。约束解码的规则和初始思考状态是固定字段，模型或聊天模板传给推理解析器的参数放进 `extra`。 [请求定义](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L62-L102) · [边端填写扩展](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L983-L1029) |
 | `LwdRangeNotify` · 边 → 云 | **2 个**。`seqno`、`items`。 | — | `seqno` 把通知和 UP 数据配在一起，`items` 是这一批的输入段列表。 [定义](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L50-L59) |
 | `LwdRangeItem` · `LwdRangeNotify.items` 中的一项 | **5 个**。`request_id`、`offset`、`num_tokens`、`is_refill`、`prefix_nonce`。 | `has_mrope` | 告诉云这是哪个请求的哪段输入、是否为补发。边端组普通输入段时用 `has_mrope` 标记这条请求有没有 M-RoPE 位置。 [主干组包](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py#L1034-L1053) · [定义](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L32-L47) · [改造后组包](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py#L1035-L1058) |
 | `LwdAbortNotify` · 边 → 云 | **2 个**。`request_id`、`prefix_nonce`。 | — | 取消指定请求的指定轮次。 [定义](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L187-L193) |
@@ -63,7 +63,7 @@ lwd_messages.py                            lwd_messages.py
       ├─ LwdC2eNotify                      │     ├─ LwdC2eNotify           + extra: bytes
       ├─ LwdPrefixReadyNotify              │     ├─ LwdPrefixReadyNotify   + extra: bytes
       └─ LwdRefillNotify                   │     └─ LwdRefillNotify        + extra: bytes
-                                           └─ LwdExtra          组包和收包时用的附加信息
+                                           └─ LwdExtra          组包和收包时保存 extra 的字段值
                                               ├─ LwdEdgeToCloudExtraV5
                                               ├┄ LwdEdgeToCloudExtraV6（后续）
                                               ├┄ LwdEdgeToCloudExtraV7（后续）
@@ -76,7 +76,7 @@ lwd_messages.py                            lwd_messages.py
 
 #### extra 装什么，放在哪里
 
-登记请求时，`LwdEdgeEngineCore` 在 `_lwd_notify_request()` 里把整条请求的附加信息填进 `LwdExtra`，再交给发送入口。组输入批次时，`LwdEdgeScheduler` 在 `_lwd_build_range_items()` 里给每个输入段填自己的 `extra`。 [边端构造并发送](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L994-L1029)
+登记请求时，`LwdEdgeEngineCore` 在 `_lwd_notify_request()` 里用 `LwdExtra` 填好整条请求的 `extra`，再交给发送入口。组输入批次时，`LwdEdgeScheduler` 在 `_lwd_build_range_items()` 里给每个输入段填自己的 `extra`。 [边端构造并发送](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L994-L1029)
 
 | 放在什么地方 | 方案确定的可变字段 | 用途 |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ lwd_messages.py                            lwd_messages.py
 | `LwdRequestNotify.extra` | `image_placeholder_spans`，`list[int]`，默认 `[]` | 给 DSV4.1 云端图像路由提供图片占位的起点、长度和 token ID。例如 `[12, 4, 32000]` 表示从 token 下标 `12` 开始，连续 `4` 个 token 都使用占位 ID `32000`。 [DSV4.1 字段生成](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/vllm/v1/lwd_control/lwd_model/lwd_model_family.py#L154-L179) |
 | `LwdRequestNotify.extra` | `reasoning_parser_kwargs`，`str`，默认 `""` | 把聊天模板交给推理解析器的参数写成 JSON，例如思考模式相关参数。 [边端打包](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L983-L1000) |
 | `LwdRangeNotify.items[i].extra` | `has_mrope`，`bool`，默认 `False` | 标记这个输入段所属的请求是否带 M-RoPE 位置。 [边端建 item](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py#L1035-L1058) |
-| 边 → 云的 `LwdRangeNotify.extra`、`LwdAbortNotify.extra` 等 | v5 当前没有附加字段 | 整批的附加信息可以放在外层，每个输入段的信息仍放在自己的 `extra`。这些外层位置在 v5 发送 `{}` 编成的字节。 |
+| 边 → 云的 `LwdRangeNotify.extra`、`LwdAbortNotify.extra` 等 | v5 的 `extra` 里没有字段 | 整批可以在外层带自己的 `extra`，每个输入段也有自己的 `extra`。这些外层位置在 v5 发送 `{}` 编成的字节。 |
 | 云 → 边的五类消息的 `extra` | `LwdCloudToEdgeExtraV5` 当前无字段 | 云参数、心跳、结果、前缀准备和补发通知都带 `extra`，v5 解开是 `{}`。以后云端要下发新字段，定义在对应的新版本云 → 边格式里。 [发送和收包检查](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L431-L510) |
 
 本分支里，云端的 `LwdCloudParamsNotify`、`LwdPrefixReadyNotify`、`LwdRefillNotify` 和 `LwdC2eNotify` 通过 `_lwd_send_until_queued()` 在队列满时重试，`LwdCloudHeartbeat` 直接由 `_lwd_send()` 发送。两条路径最后都用 `lwd_encode_message()` 编码，连接用 v5 时，它会给这些消息的 `extra` 填上 `{}` 编成的字节。 [云端通知发送函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L359-L369) · [缓存与补发通知](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L420-L453) · [结果通知](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L1365-L1371) · [心跳](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L1090-L1094)
@@ -93,7 +93,7 @@ lwd_messages.py                            lwd_messages.py
 
 ```text
 LwdRangeNotify，seqno=7
-├─ extra = {}                        整批共用，v5 当前没有附加字段
+├─ extra = {}                        整批的 extra，v5 解开是 {}
 └─ items
    ├─ LwdRangeItem，请求 A
    │  └─ extra = {'has_mrope': True}  A 有 M-RoPE 位置
@@ -117,7 +117,64 @@ LwdRangeNotify，seqno=7
 | — | `lwd_supports_message_version(message_version)` | **新增**。检查该版本是否已在 `_LWD_EXTRA_FORMATS` 登记两个方向的格式类。 |
 | — | `_lwd_extra_format(message_version, direction)` | **新增**。按连接版本和方向返回格式类。 |
 
-[主干收发函数](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L324-L351) · [JSON 辅助函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L105-L164) · [旧测试版的 v5 实现参考](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L355-L428) · [外层和 extra 的收发函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L431-L510)
+[主干收发函数](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L324-L351) · [JSON 辅助函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L105-L164) · [旧测试版的 v5 实现参考](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L355-L428) · [本分支的收发函数](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L375-L468)
+
+##### 三个收发函数的代码摘录
+
+以下摘自当前 v5 实现，`# ...` 表示省略的原代码。
+
+###### 1. `lwd_encode_message()` 发包
+
+主干直接编码整条消息。改造后按连接版本和消息方向选 `extra` 格式，将消息和各输入段的 `extra` 分别编码成字节，再编码整包。 [完整代码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L375-L427)
+
+```python
+extra_type = _lwd_extra_format(message_version, direction)
+# ...
+for part in (message, *range_items):
+    fields = extra if part is message and extra is not None else part.extra
+    # ... 按 extra_type 整理字段并编码成 wire_extra
+    if isinstance(part, LwdRangeItem):
+        items.append(msgspec.structs.replace(part, extra=wire_extra))
+    else:
+        message_extra = wire_extra
+
+if isinstance(message, LwdRangeNotify):
+    message = msgspec.structs.replace(message, extra=message_extra, items=items)
+else:
+    message = msgspec.structs.replace(message, extra=message_extra)
+return msgspec.msgpack.encode(message)
+```
+
+###### 2. `lwd_decode_edge_to_cloud()` 云端收包
+
+先读消息的固定字段，得到的 `extra` 还是字节。再按连接版本解 `extra`。收到输入批次时，逐项解码校验每个输入段自己的 `extra`。 [完整代码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L430-L450)
+
+```python
+message = _LWD_EDGE_TO_CLOUD_DECODER.decode(data)
+# ... 检查消息的 extra 是非空字节
+extra_type = _lwd_extra_format(message_version, "edge_to_cloud")
+wire_extra = msgspec.msgpack.decode(message.extra, type=extra_type)
+# ... 把 wire_extra 转回 LwdExtra
+
+if isinstance(message, LwdRangeNotify):
+    for item in message.items:
+        # ... 检查这个输入段的 extra 是非空字节
+        msgspec.msgpack.decode(item.extra, type=extra_type)
+return message, extra
+```
+
+###### 3. `lwd_decode_cloud_to_edge()` 边端收包
+
+先读固定字段，再用云到边的格式解 `extra`。当前 v5 的格式里没有字段，`extra` 带的是 `{}` 编成的字节。 [完整代码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L453-L468)
+
+```python
+message = _LWD_CLOUD_TO_EDGE_DECODER.decode(data)
+# ... 检查消息的 extra 是非空字节
+extra_type = _lwd_extra_format(message_version, "cloud_to_edge")
+wire_extra = msgspec.msgpack.decode(message.extra, type=extra_type)
+# ... 把 wire_extra 转回 LwdExtra
+return message, extra
+```
 
 #### 这些函数实际怎么接起来
 
@@ -135,8 +192,8 @@ _lwd_send(peer, message)                       │  _lwd_send(peer, message, ext
   ↓                                            │    ↓
 lwd_encode_message(message)                    │  lwd_encode_message(message, message_version=version, extra=...)
   │                                            │    ├─ 按消息类确定方向，再用 _lwd_extra_format(version, direction) 取格式类
-  │                                            │    ├─ 将每块附加信息填进所选格式类，用 msgspec.msgpack.encode() 写成字节
-  │                                            │    │  把字节填回消息或输入段的 extra。没有附加信息时，按格式的默认值发
+  │                                            │    ├─ 将每块 extra 的字段填进所选格式类，用 msgspec.msgpack.encode() 写成字节
+  │                                            │    │  把字节填回消息或输入段的 extra。extra 里没有值时，按格式的默认值发
   └─ msgspec.msgpack.encode(message)           │    └─ msgspec.msgpack.encode(message)  连同固定字段编码整包
   ↓                                            │    ↓
 _lwd_sender.send(peer, payload)  入队          │  _lwd_sender.send(peer, payload)  入队
@@ -216,7 +273,7 @@ _lwd_dispatch_message(peer, msg)               │  _lwd_dispatch_message(peer, 
 | 换字段名或类型，实际信息还是同一项 | 在**新版格式类**里加 `from_lwd_extra()` 和 `to_lwd_extra()`。前者把 `LwdExtra` 的字段值填成新版格式，后者把读出的新版值还原到 `LwdExtra`。发包和收包仍由原来的三个函数调用 MsgPack，有转换方法时才用它换值。 |
 | 要传原来没有的信息 | 给 `LwdExtra` 加对应字段和默认值，在**发送方**拿到实际值并填入，在**接收方**用到这项信息的地方读取它。新版的方向格式声明这个字段。旧版连接读不到该值时，接收方按默认值保持原来的行为。 |
 
-`_lwd_send()` 已经接收 `extra`，边端的 `_lwd_send_to_cloud()` 已经会把它传下去。本轮在 `lwd_cloud_engine.py` 的 `_lwd_send_until_queued()` 增加可选参数 `extra: LwdExtra | None = None`，重试时调用 `self._lwd_send(peer, message, extra=extra)`。目前云回边没有附加信息，调用处使用默认的 `None`，v5 的 `{}` 字节由 `lwd_encode_message()` 生成。以后通知要发新信息，就在调用处传入填好的 `LwdExtra`。 [通用发送函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L308-L321) · [边端发送函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L551-L581) · [边端通知处理](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L459-L506)
+`_lwd_send()` 已经接收 `extra`，边端的 `_lwd_send_to_cloud()` 已经会把它传下去。本轮在 `lwd_cloud_engine.py` 的 `_lwd_send_until_queued()` 增加可选参数 `extra: LwdExtra | None = None`，重试时调用 `self._lwd_send(peer, message, extra=extra)`。目前云回边的 v5 `extra` 里没有字段，调用处使用默认的 `None`，v5 的 `{}` 字节由 `lwd_encode_message()` 生成。以后通知要发新信息，就在调用处传入填好的 `LwdExtra`。 [通用发送函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L308-L321) · [边端发送函数](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L551-L581) · [边端通知处理](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L459-L506)
 
 ##### 3. 登记新版的两个方向
 
@@ -270,9 +327,9 @@ sequenceDiagram
         E->>E: lwd_decode_cloud_to_edge() 按 v5 读配置
 
         Note over E,C: 2 边端发包
-        Note over E: 登记请求用 LwdRequestNotify，附加信息放进 LwdExtra<br/>发输入批次时，每个 LwdRangeItem 带自己的 extra
+        Note over E: 登记请求时用 LwdExtra 填 LwdRequestNotify 的 extra<br/>发输入批次时，每个 LwdRangeItem 带自己的 extra
         E->>E: _lwd_send() 查目标连接版本 5<br/>lwd_encode_message() 先写 extra，再编码整包
-        Note over E: DSV4 纯文本输入段的 has_mrope 默认为 False<br/>item.extra 和无附加字段的批次外层仍带 {} 的字节
+        Note over E: DSV4 纯文本输入段的 has_mrope 默认为 False<br/>item.extra 和批次外层的 extra 都带 {} 编成的字节
         E->>C: 固定字段 + 边到云 v5 extra
 
         Note over E,C: 3 云端收包
@@ -294,7 +351,7 @@ sequenceDiagram
 
 1. **握手时记下边端版本。** 边端把 `LWD_MESSAGE_VERSION` 填进 `LwdLinkHello.message_version`。云端在 `_mismatch_reason()` 里检查边端版本是否高于自己，再用 `lwd_supports_message_version()` 查 `_LWD_EXTRA_FORMATS` 里是否登记了这个版本的两个方向。握手通过后，`on_hello()` 把版本保存到 `_LwdEdgeSession`，然后回 `LwdLinkAccept`。边端继续用自己在这条连接的 `Hello` 里报的版本。 [边端报版本](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L628-L640) · [云端校验和保存](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_handshake.py#L162-L222) · [查两个方向的登记](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L351-L361)
 
-2. **边端发包时按连接版本写 `extra`。** `LwdEdgeEngineCore` 登记时填整条请求的附加信息，`LwdEdgeScheduler` 给每个输入段填自己的 `extra`。`_lwd_send()` 调用 `LwdControlPlane.message_version(peer)` 取这条连接的版本，再把版本交给 `lwd_encode_message()`。它按方向和版本选格式，先把各块 `extra` 写成字节，再连同固定字段一起编码发出。 [登记请求](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L975-L1031) · [组输入段](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py#L1035-L1058) · [查连接版本](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L550-L556) · [发包入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L307-L319) · [编码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L375-L427)
+2. **边端发包时按连接版本写 `extra`。** `LwdEdgeEngineCore` 登记时填整条请求的 `extra`，`LwdEdgeScheduler` 给每个输入段填自己的 `extra`。`_lwd_send()` 调用 `LwdControlPlane.message_version(peer)` 取这条连接的版本，再把版本交给 `lwd_encode_message()`。它按方向和版本选格式，先把各块 `extra` 写成字节，再连同固定字段一起编码发出。 [登记请求](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L975-L1031) · [组输入段](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py#L1035-L1058) · [查连接版本](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L550-L556) · [发包入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L307-L319) · [编码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L375-L427)
 
 3. **收包时先取连接版本，进对应函数后先读固定字段。** `_lwd_on_payload()` 先查来源连接的版本。云端的 `_lwd_decode()` 调 `lwd_decode_edge_to_cloud()`，边端的 `_lwd_decode()` 调 `lwd_decode_cloud_to_edge()`。两个函数都先读固定字段，再用连接版本和方向解 `extra`。`LwdRangeNotify` 的每个输入段也在云端这一步逐项解码校验。读完后交给 `_lwd_dispatch_message()`。 [收包入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L580-L594) · [云端入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L333-L336) · [边端入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L444-L447) · [两个方向的解码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L430-L468)
 
