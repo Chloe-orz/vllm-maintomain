@@ -246,9 +246,9 @@ _LWD_EXTRA_FORMATS = {
 
 ## 3. 边云怎么握手、发包和收包
 
-主干在握手时要求边云消息版本相同。改造后，云端仍用 `LWD_LINK_PROTOCOL_VERSION` 单独校验 `Hello` 的链路版本。 [主干握手校验](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/vllm/v1/lwd_control/lwd_comm/lwd_handshake.py#L188-L192) · [两种版本字段](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_link_protocol.py#L31-L37) · [握手中的版本字段](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_link_protocol.py#L63-L73)
+主干握手时要求边云消息版本相同。改造后，云端允许边端报自己支持的较早版本，前提是该版本的两个方向都已登记。链路版本 `LWD_LINK_PROTOCOL_VERSION` 仍是 1，单独校验。 [主干握手校验](https://github.com/vllm-data-comm/vllm/blob/7182eb8d866253058f175102803a5e833db7af14/vllm/v1/lwd_control/lwd_comm/lwd_handshake.py#L188-L192) · [链路版本和 Hello 字段](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_link_protocol.py#L31-L73)
 
-下图是本分支 v5 边端连 v5 云端的流程。
+下图以本次实现的 v5 边端连 v5 云端为例。
 
 ```mermaid
 sequenceDiagram
@@ -259,7 +259,7 @@ sequenceDiagram
     E->>C: LwdLinkHello，message_version = 5
     Note over E: 报的是边端的 LWD_MESSAGE_VERSION
     C->>C: _mismatch_reason()<br/>校验链路版本、身份、DP 和 runner
-    C->>C: 检查边端版本 5 ≤ 云端消息版本 5<br/>lwd_supports_message_version(5)
+    C->>C: 检查边端版本不高于云端<br/>lwd_supports_message_version(5)
     Note over C: 查 _LWD_EXTRA_FORMATS<br/>确认 v5 的两个方向都已登记
 
     alt 握手通过
@@ -290,15 +290,15 @@ sequenceDiagram
     end
 ```
 
-### 本分支的文字说明
+### 按当前 v5 代码看四步
 
-1. **握手时定版本。** 边端通过 `lwd_control_plane.py` 把本端 `LWD_MESSAGE_VERSION` 填进 `LwdLinkHello.message_version`。云端在 `lwd_handshake.py` 的 `_mismatch_reason()` 里先检查该版本是否高于自己的版本，再调用 `lwd_supports_message_version()` 查 `_LWD_EXTRA_FORMATS` 中有没有该版本的两个方向。通过后，云端在 `_LwdEdgeSession.message_version` 记录边端报的版本并回 `Accept`。边端从本次 `Hello` 取自己的版本。链路版本、身份、DP 和 runner 的检查继续执行。 [Hello 定义](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_link_protocol.py#L63-L90) · [边端报版本](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L628-L640) · [云端保存和校验](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_handshake.py#L159-L222) · [登记与版本校验](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_handshake.py#L159-L210) · [支持版本的检查](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L389-L390)
+1. **握手时记下边端版本。** 边端把 `LWD_MESSAGE_VERSION` 填进 `LwdLinkHello.message_version`。云端在 `_mismatch_reason()` 里检查边端版本是否高于自己，再用 `lwd_supports_message_version()` 查 `_LWD_EXTRA_FORMATS` 里是否登记了这个版本的两个方向。握手通过后，`on_hello()` 把版本保存到 `_LwdEdgeSession`，然后回 `LwdLinkAccept`。边端继续用自己在这条连接的 `Hello` 里报的版本。 [边端报版本](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L628-L640) · [云端校验和保存](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_handshake.py#L162-L222) · [查两个方向的登记](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L351-L361)
 
-2. **发消息时按目标连接编码。** `lwd_edge_engine.py` 用固定字段建 `LwdRequestNotify`，把可变值组为 `LwdExtra`。`lwd_edge_scheduler.py` 建 `LwdRangeItem` 时把自己的可变值装到这个 item 的 `extra`。`lwd_base_engine.py` 的 `_lwd_send()` 通过 `message_version(peer)` 查握手记录，交给 `lwd_encode_message()`。编码器把每块 `extra` 编成对应版本的 MessagePack 字节，再发整条消息。 [组请求](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L972-L1029) · [取连接版本](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L550-L555) · [发送入口](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L308-L321) · [逐项编码](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L431-L462)
+2. **边端发包时按连接版本写 `extra`。** `LwdEdgeEngineCore` 登记时填整条请求的附加信息，`LwdEdgeScheduler` 给每个输入段填自己的 `extra`。`_lwd_send()` 调用 `LwdControlPlane.message_version(peer)` 取这条连接的版本，再把版本交给 `lwd_encode_message()`。它按方向和版本选格式，先把各块 `extra` 写成字节，再连同固定字段一起编码发出。 [登记请求](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L975-L1031) · [组输入段](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py#L1035-L1058) · [查连接版本](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L550-L556) · [发包入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L307-L319) · [编码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L375-L427)
 
-3. **收消息先读固定字段，再读 `extra`。** `lwd_base_engine.py` 的 `_lwd_on_payload()` 取来源连接的版本。云端走 `lwd_decode_edge_to_cloud()`，边端走 `lwd_decode_cloud_to_edge()`。两个函数都先按消息类型读固定字段，再按方向和连接版本解 `extra`。收到 `LwdRangeNotify` 时，里面每个 item 的 `extra` 也要按同一版本解码校验。都读对后再进业务分发。 [接收入口](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L582-L597) · [逐项解码](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L465-L499)
+3. **收包时先取连接版本，进对应函数后先读固定字段。** `_lwd_on_payload()` 先查来源连接的版本。云端的 `_lwd_decode()` 调 `lwd_decode_edge_to_cloud()`，边端的 `_lwd_decode()` 调 `lwd_decode_cloud_to_edge()`。两个函数都先读固定字段，再用连接版本和方向解 `extra`。`LwdRangeNotify` 的每个输入段也在云端这一步逐项解码校验。读完后交给 `_lwd_dispatch_message()`。 [收包入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py#L580-L594) · [云端入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L333-L336) · [边端入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py#L444-L447) · [两个方向的解码](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L430-L468)
 
-4. **云回边也用同一条连接的版本。** 边端报 v5 时，`lwd_cloud_engine.py` 发首条 `LwdCloudParamsNotify`、后续缓存回复、心跳和结果通知时都按 v5 编码。版本来自握手记录，控制面 `message_version(peer)` 在对端登记后提供查询。 [首条配置发送](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L333-L356) · [云端查握手记录](https://github.com/Chloe-orz/vllm-maintomain/blob/8ac357542d3cd3e634173ee548fd891051b25663/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L1033-L1047)
+4. **云回边继续用这条连接的版本。** 云端发首条 `LwdCloudParamsNotify`，以及后续的前缀准备、心跳和结果通知时，都经 `_lwd_send()` 取同一条连接的版本。用于重试的 `_lwd_send_until_queued()` 会把 `extra` 传给它。边端报 v5 时，云端用 `LwdCloudToEdgeExtraV5` 格式发，边端按同一份格式解开，目前读出的是 `{}`。 [首条配置和重试入口](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py#L338-L375) · [云端读取握手版本](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py#L1042-L1043) · [云回边 v5 格式](https://github.com/Chloe-orz/vllm-maintomain/blob/7521a7b5c712bc50142ab0033397e09e4b5a72ae/vllm/v1/lwd_control/lwd_comm/lwd_messages.py#L341-L354)
 
 ## 4. 验证
 
