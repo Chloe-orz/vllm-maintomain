@@ -42,7 +42,9 @@ def _edge_instances(scene: str, value: str, cloud_count: int) -> list[tuple[int,
         address = str(ip_address(value.strip()))
         return [(identity, address) for identity in range(cloud_count)]
     if "," in value and "@" not in value:
-        raise ValueError("Multiple edge instances require --edge-machines ID@IP entries")
+        raise ValueError(
+            "Multiple edge instances require --edge-machines ID@IP entries"
+        )
     return _instances(value)
 
 

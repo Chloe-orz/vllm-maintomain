@@ -759,7 +759,9 @@ class LwdTopology:
             # family: the shape is derived from the instance lists and not
             # constrained by the scene label.
             if set(self.instance_links) != {
-                LwdLink(edge.id, cloud.id) for edge in self.edges for cloud in self.clouds
+                LwdLink(edge.id, cloud.id)
+                for edge in self.edges
+                for cloud in self.clouds
             }:
                 raise ValueError(
                     "[LWD] Scene requires full-mesh instance_links; "
