@@ -13,6 +13,7 @@ the arrived-row high watermark is retained for readmission.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -371,6 +372,13 @@ class LwdCloudScheduler(LwdBaseScheduler):
             data.lwd_mrope_positions = b"" if positions is None else positions
             spans = getattr(request, "lwd_image_placeholder_spans", None)
             data.lwd_image_placeholder_spans = list(spans) if spans else []
+            payload = data.lwd_mrope_positions
+            lwd_logger.info(
+                "[comm][mrope-test] cloud-runner-input req=%s mrope_bytes=%d sha256=%s",
+                data.req_id,
+                len(payload),
+                hashlib.sha256(payload).hexdigest() if payload else "-",
+            )
 
     @staticmethod
     def _lwd_cache_tokens(request: Request) -> int:

@@ -347,6 +347,11 @@ _LWD_EXTRA_FIELDS: dict[
     },
     LwdRangeItem: {"has_mrope": _LWD_EXTRA_FIELD_DECODERS["has_mrope"]},
 }
+# Test variants remove a receive field while keeping the edge encoder identical.
+_LWD_EXTRA_RECEIVE_FIELDS = {
+    part_type: field_decoders.copy()
+    for part_type, field_decoders in _LWD_EXTRA_FIELDS.items()
+}
 
 
 def _lwd_decode_extra(part: LwdMessage | LwdRangeItem) -> dict[str, Any]:
@@ -357,7 +362,7 @@ def _lwd_decode_extra(part: LwdMessage | LwdRangeItem) -> dict[str, Any]:
     if not fields:
         return {}
 
-    known_fields = _LWD_EXTRA_FIELDS.get(type(part))
+    known_fields = _LWD_EXTRA_RECEIVE_FIELDS.get(type(part))
     values: dict[str, Any] = {}
     # Scan field names even when this message has no known extras so deleted
     # fields are logged. Decode values only for fields that still exist.
@@ -396,11 +401,28 @@ def lwd_encode_message(
 ) -> bytes:
     """Encode the fixed fields and extra maps together."""
     message_extra = _lwd_extra_fields(message, extra)
+    if isinstance(message, LwdRequestNotify):
+        positions = message_extra.get("mrope_positions")
+        if isinstance(positions, bytes):
+            lwd_logger.info(
+                "[comm][mrope-test] edge-send LwdRequestNotify req=%s mrope_bytes=%d",
+                message.request_id,
+                len(positions),
+            )
     if isinstance(message, LwdRangeNotify):
         items = [
             msgspec.structs.replace(item, extra=_lwd_extra_fields(item))
             for item in message.items
         ]
+        for item in items:
+            if isinstance(item.extra, dict) and "has_mrope" in item.extra:
+                lwd_logger.info(
+                    "[comm][mrope-test] edge-send LwdRangeItem req=%s seqno=%d "
+                    "has_mrope=%s",
+                    item.request_id,
+                    message.seqno,
+                    item.extra["has_mrope"],
+                )
         message = msgspec.structs.replace(message, extra=message_extra, items=items)
     else:
         message = msgspec.structs.replace(message, extra=message_extra)
@@ -413,11 +435,31 @@ def lwd_decode_edge_to_cloud(
     """Decode a cloud-bound message and the extra on each item, if present."""
     message = _LWD_EDGE_TO_CLOUD_DECODER.decode(data)
     extra = LwdExtra(**_lwd_decode_extra(message))
+    if (
+        isinstance(message, LwdRequestNotify)
+        and isinstance(message.extra, dict)
+        and "mrope_positions" in message.extra
+    ):
+        lwd_logger.info(
+            "[comm][mrope-test] cloud-recv LwdRequestNotify req=%s mrope_bytes=%d "
+            "image_placeholder_values=%d",
+            message.request_id,
+            len(extra.mrope_positions),
+            len(extra.image_placeholder_spans),
+        )
     # Raw values reference the received packet. Keep only the decoded values.
     message.extra = None
     if isinstance(message, LwdRangeNotify):
         for item in message.items:
             values = _lwd_decode_extra(item)
+            if isinstance(item.extra, dict) and "has_mrope" in item.extra:
+                lwd_logger.info(
+                    "[comm][mrope-test] cloud-recv LwdRangeItem req=%s seqno=%d "
+                    "has_mrope=%s",
+                    item.request_id,
+                    message.seqno,
+                    values.get("has_mrope"),
+                )
             item.extra = LwdExtra(**values) if values else None
     return message, extra
 
