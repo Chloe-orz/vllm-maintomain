@@ -95,8 +95,8 @@ class _LwdHeartbeatTick:
 
 
 _LWD_HEARTBEAT_TICK = _LwdHeartbeatTick()
-# Simulate a reply containing a field that the original edge cannot decode.
-_LWD_TEST_REPLY_EXTRA = LwdExtra(new_reply_hint=7)
+# Start with both reply fields so the test can compare what the old edge reads.
+_LWD_TEST_REPLY_EXTRA = LwdExtra(optional_reply_hint=7, required_reply_hint=1)
 
 
 def _lwd_log_sent_to_edge(peer: LwdPeer, message: LwdCloudToEdgeMessage) -> None:
@@ -393,10 +393,11 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         if isinstance(message, LwdC2eNotify) and extra is not None:
             lwd_logger.info(
                 "[comm][extra-test] cloud-send LwdC2eNotify seqno=%d req_ids=%s "
-                "new_reply_hint=%s",
+                "optional_reply_hint=%s required_reply_hint=%s",
                 message.down_seqno,
                 message.req_ids,
-                extra.new_reply_hint,
+                extra.optional_reply_hint,
+                extra.required_reply_hint,
             )
 
     def _lwd_prefix_replay_start(self, request: Request, hit_tokens: int) -> int:

@@ -204,6 +204,38 @@ def test_c2e_encodes_new_reply_hint_alongside_fixed_fields() -> None:
     assert extra.new_reply_hint == 7
 
 
+@pytest.mark.parametrize(
+    ("optional_hint", "required_hint"), [(7, 1), (None, 1), (None, None)]
+)
+def test_c2e_missing_reply_fields_decode_to_defaults(
+    optional_hint: int | None, required_hint: int | None
+) -> None:
+    message = LwdC2eNotify(
+        hidden_num_elements=0,
+        top_id_ths=[[]],
+        num_accepted_tokens=[1],
+        req_ids=["scenario-3bc"],
+    )
+    payload = lwd_encode_message(
+        message,
+        extra=LwdExtra(
+            optional_reply_hint=optional_hint, required_reply_hint=required_hint
+        ),
+    )
+    assert msgspec.msgpack.decode(payload)["extra"] == {
+        key: value
+        for key, value in (
+            ("optional_reply_hint", optional_hint),
+            ("required_reply_hint", required_hint),
+        )
+        if value is not None
+    }
+    decoded, extra = lwd_decode_cloud_to_edge(payload)
+    assert decoded == message
+    assert extra.optional_reply_hint == optional_hint
+    assert extra.required_reply_hint == required_hint
+
+
 def test_range_item_round_trips_prefix_nonce() -> None:
     message = LwdRangeNotify(
         seqno=3,

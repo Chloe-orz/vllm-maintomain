@@ -330,6 +330,8 @@ class LwdExtra(msgspec.Struct, gc=False, array_like=True):  # type: ignore[call-
     """Contiguous int64 [3, num_prompt_tokens] positions for the full prompt."""
     new_feature_hint: int | None = None
     new_reply_hint: int | None = None
+    optional_reply_hint: int | None = None
+    required_reply_hint: int | None = None
 
 
 _LWD_EDGE_TO_CLOUD_DECODER = msgspec.msgpack.Decoder(LwdEdgeToCloudMessage)
@@ -348,7 +350,10 @@ _LWD_EXTRA_FIELDS: dict[
         for name in ("image_placeholder_spans", "mrope_positions", "new_feature_hint")
     },
     LwdRangeItem: {"has_mrope": _LWD_EXTRA_FIELD_DECODERS["has_mrope"]},
-    LwdC2eNotify: {"new_reply_hint": _LWD_EXTRA_FIELD_DECODERS["new_reply_hint"]},
+    LwdC2eNotify: {
+        name: _LWD_EXTRA_FIELD_DECODERS[name]
+        for name in ("new_reply_hint", "optional_reply_hint", "required_reply_hint")
+    },
 }
 
 

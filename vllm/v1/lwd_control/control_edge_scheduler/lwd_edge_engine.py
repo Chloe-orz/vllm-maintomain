@@ -488,6 +488,22 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             return True
         if isinstance(msg, LwdC2eNotify):
             connection_id = self._lwd_connection_of(peer)
+            lwd_logger.info(
+                "[comm][extra-test] edge-recv LwdC2eNotify seqno=%d req_ids=%s "
+                "optional_reply_hint=%s required_reply_hint=%s",
+                msg.down_seqno,
+                msg.req_ids,
+                extra.optional_reply_hint,
+                extra.required_reply_hint,
+            )
+            # This probe represents a consumer that depends on the old field.
+            if extra.required_reply_hint is None:
+                lwd_logger.error(
+                    "[comm][extra-test] missing required_reply_hint "
+                    "in LwdC2eNotify seqno=%d req_ids=%s",
+                    msg.down_seqno,
+                    msg.req_ids,
+                )
             # Any valid cloud frame is liveness evidence: a heartbeat queued
             # behind traffic (or a long cloud step) must not make a cloud
             # that is still answering requests look dead.
