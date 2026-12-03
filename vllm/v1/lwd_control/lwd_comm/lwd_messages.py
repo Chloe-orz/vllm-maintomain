@@ -352,6 +352,7 @@ _LWD_EXTRA_RECEIVE_FIELDS = {
     part_type: field_decoders.copy()
     for part_type, field_decoders in _LWD_EXTRA_FIELDS.items()
 }
+del _LWD_EXTRA_RECEIVE_FIELDS[LwdRequestNotify]["mrope_positions"]
 
 
 def _lwd_decode_extra(part: LwdMessage | LwdRangeItem) -> dict[str, Any]:
