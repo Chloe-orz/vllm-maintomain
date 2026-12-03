@@ -95,8 +95,8 @@ class _LwdHeartbeatTick:
 
 
 _LWD_HEARTBEAT_TICK = _LwdHeartbeatTick()
-# Drop the optional field while keeping the old edge's required value.
-_LWD_TEST_REPLY_EXTRA = LwdExtra(required_reply_hint=1)
+# Negative control for an old edge that still requires the reply field.
+_LWD_TEST_REPLY_EXTRA = LwdExtra()
 
 
 def _lwd_log_sent_to_edge(peer: LwdPeer, message: LwdCloudToEdgeMessage) -> None:
