@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-SCENES = ("single_instance", "edge_share", "cloud_share", "lwd_cluster")
+SCENES = ("edge_share", "lwd_cluster")
 
 
 def _instances(value: str) -> list[tuple[int, str]]:
@@ -273,23 +273,23 @@ def main() -> None:
     parser.add_argument(
         "--tenant-key-file",
         default="/run/secrets/edge-cloud-tenant-key",
-        help="cloud_share only: tenant key file path on edge side",
+        help="lwd_cluster: tenant key file path on edge side",
     )
     parser.add_argument(
         "--consumer-ids",
         default=None,
-        help="cloud_share only: comma-separated consumer IDs, one per edge instance",
+        help="lwd_cluster: comma-separated consumer IDs, one per edge instance",
     )
     parser.add_argument(
         "--connect-timeout",
         type=float,
         default=5.0,
-        help="cloud_share/lwd_cluster: edge->cloud coordination timeout (seconds)",
+        help="lwd_cluster: edge->cloud coordination timeout (seconds)",
     )
     parser.add_argument(
         "--listen-host",
         default="0.0.0.0",
-        help="cloud_share/lwd_cluster: cloud DP coordination listen host",
+        help="lwd_cluster: cloud DP coordination listen host",
     )
     parser.add_argument(
         "--gateway-url",
