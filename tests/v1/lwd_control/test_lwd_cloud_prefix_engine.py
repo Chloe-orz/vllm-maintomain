@@ -22,6 +22,7 @@ from vllm.v1.lwd_control.control_scheduler.lwd_base_engine import LwdBaseEngineC
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdPeer
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdAbortNotify,
+    LwdExtra,
     LwdRequestNotify,
 )
 from vllm.v1.request import RequestStatus
@@ -67,7 +68,7 @@ def _generation_engine(
     monkeypatch.setattr(
         LwdCloudEngineCoreMixin,
         "_lwd_build_request",
-        lambda _self, notify: SimpleNamespace(
+        lambda _self, notify, _extra: SimpleNamespace(
             request_id=notify.request_id,
             lwd_prefix_nonce=notify.prefix_nonce,
             use_structured_output=False,
@@ -218,7 +219,7 @@ def test_request_build_adopts_wire_hashes_and_skip_reading() -> None:
         skip_reading_prefix_cache=True,
     )
 
-    request = engine._lwd_build_request(notify)
+    request = engine._lwd_build_request(notify, LwdExtra())
 
     assert request.block_hashes == [b"h0", b"h1"]
     assert request.lwd_wire_hashes_adopted
@@ -256,7 +257,7 @@ def test_request_build_never_hashes_meta_embeds_on_wire_chain_mismatch(
         prefix_nonce=7,
     )
 
-    request = engine._lwd_build_request(notify)
+    request = engine._lwd_build_request(notify, LwdExtra())
 
     assert request.block_hashes == wire_hashes
     assert not request.lwd_wire_hashes_adopted
@@ -283,7 +284,8 @@ def test_decode_never_hashes_or_caches_output_blocks(prompt_tokens: int) -> None
             prompt_tokens,
             block_hashes=wire_hashes,
             prefix_nonce=7,
-        )
+        ),
+        LwdExtra(),
     )
     assert request.block_hashes == wire_hashes
     assert request.shared_prefix_boundary == 0
@@ -333,7 +335,7 @@ def test_async_output_update_never_hashes_or_caches_output_blocks(
     )
     wire_hashes = [f"h{i}".encode() for i in range(prompt_tokens // 2)]
     request = engine._lwd_build_request(
-        LwdRequestNotify("r", prompt_tokens, block_hashes=wire_hashes)
+        LwdRequestNotify("r", prompt_tokens, block_hashes=wire_hashes), LwdExtra()
     )
     request.status = RequestStatus.RUNNING
     output_token_ids = [11, 12, 13]
@@ -558,7 +560,7 @@ def test_abort_overtakes_queued_add(
     monkeypatch.setattr(
         LwdCloudEngineCoreMixin,
         "_lwd_build_request",
-        lambda _self, notify: SimpleNamespace(
+        lambda _self, notify, extra: SimpleNamespace(
             request_id=notify.request_id,
             lwd_prefix_nonce=notify.prefix_nonce,
             lwd_wire_hashes_adopted=True,
@@ -574,10 +576,16 @@ def test_abort_overtakes_queued_add(
 
     peer = LwdPeer(0, 0)
     engine.input_queue.put_nowait(
-        (EngineCoreRequestType.WAKEUP, (peer, LwdRequestNotify("r", 4, prefix_nonce=7)))
+        (
+            EngineCoreRequestType.WAKEUP,
+            (peer, LwdRequestNotify("r", 4, prefix_nonce=7), LwdExtra()),
+        )
     )
     engine.input_queue.put_nowait(
-        (EngineCoreRequestType.WAKEUP, (peer, LwdAbortNotify("r", prefix_nonce=7)))
+        (
+            EngineCoreRequestType.WAKEUP,
+            (peer, LwdAbortNotify("r", prefix_nonce=7), LwdExtra()),
+        )
     )
 
     # Drain in FIFO order exactly as the engine thread would: RequestNotify
@@ -600,7 +608,9 @@ def test_zero_nonce_replaces_old_generation_and_drives_retire_error(
     engine, sent = _generation_engine(monkeypatch)
     engine._lwd_ledger.request_nonces["r"] = 7
 
-    engine._lwd_handle_request_notify(LwdRequestNotify("r", 4, prefix_nonce=0))
+    engine._lwd_handle_request_notify(
+        LwdRequestNotify("r", 4, prefix_nonce=0), LwdExtra()
+    )
     engine._lwd_retire_connection_requests(_CONNECTION)
 
     assert sent[0][1].prefix_nonces == [0]
@@ -610,7 +620,9 @@ def test_stale_abort_cannot_retire_known_zero_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, _sent = _generation_engine(monkeypatch)
-    engine._lwd_handle_request_notify(LwdRequestNotify("r", 4, prefix_nonce=0))
+    engine._lwd_handle_request_notify(
+        LwdRequestNotify("r", 4, prefix_nonce=0), LwdExtra()
+    )
 
     engine._lwd_handle_abort_notify(LwdAbortNotify("r", prefix_nonce=7))
 
@@ -623,7 +635,9 @@ def test_zero_abort_retires_the_current_zero_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, _sent = _generation_engine(monkeypatch)
-    engine._lwd_handle_request_notify(LwdRequestNotify("r", 4, prefix_nonce=0))
+    engine._lwd_handle_request_notify(
+        LwdRequestNotify("r", 4, prefix_nonce=0), LwdExtra()
+    )
 
     engine._lwd_handle_abort_notify(LwdAbortNotify("r", prefix_nonce=0))
 
