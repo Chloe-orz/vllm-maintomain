@@ -101,6 +101,7 @@ With `deployment: sidecar` the listener lives in a dedicated transport daemon, o
 - the first engine process spawns it with the parent environment and sets `LD_LIBRARY_PATH` for libucp;
 - the engine attaches over a ctl unix socket (protocol version is checked on attach) and passes memfd-backed shared memory with `SCM_RIGHTS`;
 - the data path is an SPSC command ring (engine → daemon) and completion ring (daemon → engine) over that shared memory, with two pipe pairs for wake-up instead of polling;
+- engine and daemon load the system `libatomic.so.1` on Linux to publish ring entries and return slots using acquire/release indices. Upgrade the engines and their sidecars together.
 - the daemon owns every channel and listener; an engine exit detaches its sessions, and a daemon with no session for 30 s exits.
 
 `in_process` keeps the same channel code inside the engine and is the default: fewer moving parts, one process to observe.
