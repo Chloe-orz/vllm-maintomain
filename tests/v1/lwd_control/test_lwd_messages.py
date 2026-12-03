@@ -111,6 +111,17 @@ def test_request_notify_round_trips_full_prompt_mrope_positions() -> None:
     assert decoded.structured_outputs == ""
 
 
+@pytest.mark.parametrize("hint", [None, 7])
+def test_request_notify_decodes_optional_new_feature_hint(hint: int | None) -> None:
+    request = LwdRequestNotify("scenario-2", num_prompt_tokens=3)
+    payload = lwd_encode_message(request, extra=LwdExtra(new_feature_hint=hint))
+    expected_extra = {} if hint is None else {"new_feature_hint": hint}
+    assert msgspec.msgpack.decode(payload)["extra"] == expected_extra
+    decoded, extra = lwd_decode_edge_to_cloud(payload)
+    assert decoded == request
+    assert extra.new_feature_hint == hint
+
+
 def test_request_notify_round_trips_structured_outputs() -> None:
     wire = lwd_encode_structured_outputs(_WireStructuredOutputsParams(regex="[0-9]+"))
     decoded, _ = lwd_decode_edge_to_cloud(

@@ -883,6 +883,11 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         if notify.prefix_nonce:
             self._lwd_ledger.request_nonces[request_id] = notify.prefix_nonce
         request = self._lwd_build_request(notify, extra)
+        lwd_logger.info(
+            "[comm][extra-test] cloud-recv LwdRequestNotify req=%s new_feature_hint=%s",
+            request_id,
+            extra.new_feature_hint,
+        )
         if request.use_structured_output:
             # This path constructs Request directly and therefore bypasses
             # EngineCore.preprocess_add_request, the native grammar-init hook;
