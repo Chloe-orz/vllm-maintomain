@@ -190,6 +190,20 @@ def test_prefix_messages_round_trip() -> None:
         assert extra == LwdExtra()
 
 
+def test_c2e_encodes_new_reply_hint_alongside_fixed_fields() -> None:
+    message = LwdC2eNotify(
+        hidden_num_elements=0,
+        top_id_ths=[[]],
+        num_accepted_tokens=[1],
+        req_ids=["scenario-3a"],
+    )
+    payload = lwd_encode_message(message, extra=LwdExtra(new_reply_hint=7))
+    assert msgspec.msgpack.decode(payload)["extra"] == {"new_reply_hint": 7}
+    decoded, extra = lwd_decode_cloud_to_edge(payload)
+    assert decoded == message
+    assert extra.new_reply_hint == 7
+
+
 def test_range_item_round_trips_prefix_nonce() -> None:
     message = LwdRangeNotify(
         seqno=3,

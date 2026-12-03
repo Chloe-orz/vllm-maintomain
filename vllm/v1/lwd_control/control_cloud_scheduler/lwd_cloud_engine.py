@@ -95,6 +95,8 @@ class _LwdHeartbeatTick:
 
 
 _LWD_HEARTBEAT_TICK = _LwdHeartbeatTick()
+# Simulate a reply containing a field that the original edge cannot decode.
+_LWD_TEST_REPLY_EXTRA = LwdExtra(new_reply_hint=7)
 
 
 def _lwd_log_sent_to_edge(peer: LwdPeer, message: LwdCloudToEdgeMessage) -> None:
@@ -388,6 +390,14 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             )
             return
         _lwd_log_sent_to_edge(peer, message)
+        if isinstance(message, LwdC2eNotify) and extra is not None:
+            lwd_logger.info(
+                "[comm][extra-test] cloud-send LwdC2eNotify seqno=%d req_ids=%s "
+                "new_reply_hint=%s",
+                message.down_seqno,
+                message.req_ids,
+                extra.new_reply_hint,
+            )
 
     def _lwd_prefix_replay_start(self, request: Request, hit_tokens: int) -> int:
         connector = self.scheduler.connector
@@ -1377,7 +1387,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                         unwrap_req_id(request_id) for request_id in notify.req_ids
                     ],
                 )
-                self._lwd_send_until_queued(peer, restored)
+                self._lwd_send_until_queued(peer, restored, extra=_LWD_TEST_REPLY_EXTRA)
                 # Finished routes stay pinned until every pending C2E has
                 # flushed; later zero-accepted/retirement notices are legal.
                 for index, request_id in enumerate(notify.req_ids):
