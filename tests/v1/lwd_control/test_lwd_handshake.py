@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Link handshake: message and runner-version mismatches must fail closed."""
+"""Link handshake: link and runner-version mismatches must fail closed."""
 
 import pytest
 
@@ -15,17 +15,16 @@ from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
     LwdLinkAccept,
     LwdLinkHello,
     LwdLinkReject,
+    LwdRunnerKind,
     lwd_edge_identity,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_MESSAGE_VERSION
 
 
 def _hello(
-    message_version: int = LWD_MESSAGE_VERSION, runner_kind: str = "v1"
+    link_version: int = LWD_LINK_PROTOCOL_VERSION, runner_kind: LwdRunnerKind = "v1"
 ) -> LwdLinkHello:
     return LwdLinkHello(
-        link_version=LWD_LINK_PROTOCOL_VERSION,
-        message_version=message_version,
+        link_version=link_version,
         instance_id=3,
         dp_rank=0,
         dp_size=1,
@@ -34,35 +33,28 @@ def _hello(
     )
 
 
-def test_handshake_accepts_current_message_version():
+def test_handshake_registers_edge() -> None:
     cloud = LwdCloudHandshake(instance_id=2, dp_rank=0, dp_size=1)
     identity = lwd_edge_identity(3, 0, "session-a")
     decision = cloud.on_hello(identity, _hello())
 
     assert isinstance(decision.reply, LwdLinkAccept)
     assert decision.registered is not None
-    assert cloud.message_version_of(decision.registered) == LWD_MESSAGE_VERSION
+    assert cloud.peer_of(identity) == decision.registered
 
 
-def test_handshake_rejects_stale_message_version():
+@pytest.mark.parametrize(
+    "link_version", [LWD_LINK_PROTOCOL_VERSION - 1, LWD_LINK_PROTOCOL_VERSION + 1]
+)
+def test_handshake_rejects_mismatched_link_version(link_version: int) -> None:
     cloud = LwdCloudHandshake(instance_id=2, dp_rank=0, dp_size=1)
     decision = cloud.on_hello(
-        lwd_edge_identity(3, 0, "session-a"), _hello(LWD_MESSAGE_VERSION - 1)
+        lwd_edge_identity(3, 0, "session-a"), _hello(link_version)
     )
 
     assert isinstance(decision.reply, LwdLinkReject)
-    assert "message version" in decision.reply.reason
+    assert "link protocol version" in decision.reply.reason
     assert decision.registered is None
-
-
-def test_handshake_rejects_newer_message_version():
-    cloud = LwdCloudHandshake(instance_id=2, dp_rank=0, dp_size=1)
-    decision = cloud.on_hello(
-        lwd_edge_identity(3, 0, "session-a"), _hello(LWD_MESSAGE_VERSION + 1)
-    )
-
-    assert isinstance(decision.reply, LwdLinkReject)
-    assert "message version" in decision.reply.reason
 
 
 def test_cloud_handshake_accepts_matching_runner_kind() -> None:
@@ -113,7 +105,6 @@ def test_edge_handshake_rejects_mismatched_runner_kind() -> None:
 def test_legacy_messages_default_to_v1() -> None:
     hello = LwdLinkHello(
         link_version=LWD_LINK_PROTOCOL_VERSION,
-        message_version=LWD_MESSAGE_VERSION,
         instance_id=3,
         dp_rank=0,
         dp_size=1,

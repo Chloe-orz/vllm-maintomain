@@ -37,7 +37,6 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_heartbeat import (
 )
 from vllm.v1.lwd_control.lwd_comm import lwd_restart_hooks as hooks_module
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
-    LWD_MESSAGE_VERSION,
     LwdCloudHeartbeat,
     LwdExtra,
     LwdPrefixReadyNotify,
@@ -133,7 +132,6 @@ def _edge_engine(
 def test_heartbeat_codec_round_trip() -> None:
     decoded, extra = lwd_decode_cloud_to_edge(
         lwd_encode_message(LwdCloudHeartbeat("boot-1")),
-        message_version=LWD_MESSAGE_VERSION,
     )
     assert extra == LwdExtra()
     assert isinstance(decoded, LwdCloudHeartbeat)

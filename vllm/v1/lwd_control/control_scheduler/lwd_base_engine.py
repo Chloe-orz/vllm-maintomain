@@ -312,11 +312,8 @@ class LwdBaseEngineCore(EngineCoreProc):
         extra: LwdExtra | None = None,
     ) -> bool:
         """Queue `message` for `peer`; False when the outbound queue is full."""
-        assert self._lwd_sender is not None and self._lwd_control_plane is not None
-        version = self._lwd_control_plane.message_version(peer)
-        return self._lwd_sender.send(
-            peer, lwd_encode_message(message, message_version=version, extra=extra)
-        )
+        assert self._lwd_sender is not None
+        return self._lwd_sender.send(peer, lwd_encode_message(message, extra=extra))
 
     def _lwd_fail(self, reason: str) -> None:
         """Any thread: fail the engine on the engine thread, where
@@ -581,10 +578,8 @@ class LwdBaseEngineCore(EngineCoreProc):
         """Common entry of received payloads: `_lwd_dispatch_message` handles
         them; malformed payloads and unknown types are dropped here with a
         warning."""
-        assert self._lwd_control_plane is not None
         try:
-            version = self._lwd_control_plane.message_version(peer)
-            msg, extra = self._lwd_decode(payload, message_version=version)
+            msg, extra = self._lwd_decode(payload)
         except (msgspec.DecodeError, msgspec.ValidationError) as e:
             lwd_logger.warning("[comm] drop malformed payload from %s: %s", peer, e)
             return
@@ -593,9 +588,7 @@ class LwdBaseEngineCore(EngineCoreProc):
                 "[comm] drop unexpected frame %r from %s", type(msg), peer
             )
 
-    def _lwd_decode(
-        self, payload: bytes, *, message_version: int
-    ) -> tuple[LwdMessage, LwdExtra]:
+    def _lwd_decode(self, payload: bytes) -> tuple[LwdMessage, LwdExtra]:
         """Decode a payload and its extra for the peer role."""
         raise NotImplementedError
 

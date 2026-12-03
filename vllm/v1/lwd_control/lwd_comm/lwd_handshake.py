@@ -20,10 +20,6 @@ from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
     LwdRunnerKind,
     lwd_edge_identity,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
-    LWD_MESSAGE_VERSION,
-    lwd_supports_message_version,
-)
 
 
 class LwdHandshakeError(RuntimeError):
@@ -113,7 +109,6 @@ class _LwdEdgeSession:
     peer: LwdPeer
     identity: bytes
     session_id: str
-    message_version: int
     last_seen: float = field(default_factory=time.monotonic)
 
 
@@ -155,10 +150,6 @@ class LwdCloudHandshake:
         session = self._sessions_by_peer.get(peer)
         return session.identity if session is not None else None
 
-    def message_version_of(self, peer: LwdPeer) -> int | None:
-        session = self._sessions_by_peer.get(peer)
-        return session.message_version if session is not None else None
-
     def on_hello(
         self, identity: bytes, hello: LwdLinkHello
     ) -> LwdCloudHandshakeDecision:
@@ -175,15 +166,9 @@ class LwdCloudHandshake:
             # authenticate as this peer.
             self._sessions_by_identity.pop(previous.identity, None)
         elif previous is not None:
-            if previous.message_version != hello.message_version:
-                return LwdCloudHandshakeDecision(
-                    LwdLinkReject("message version changed within an existing session")
-                )
             previous.last_seen = time.monotonic()
             return LwdCloudHandshakeDecision(self._accept(hello))
-        session = _LwdEdgeSession(
-            peer, identity, hello.session_id, hello.message_version
-        )
+        session = _LwdEdgeSession(peer, identity, hello.session_id)
         self._sessions_by_identity[identity] = session
         self._sessions_by_peer[peer] = session
         return LwdCloudHandshakeDecision(self._accept(hello), registered=peer)
@@ -198,14 +183,6 @@ class LwdCloudHandshake:
             return (
                 f"link protocol version {hello.link_version} != cloud "
                 f"{LWD_LINK_PROTOCOL_VERSION}"
-            )
-        if (
-            hello.message_version > LWD_MESSAGE_VERSION
-            or not lwd_supports_message_version(hello.message_version)
-        ):
-            return (
-                f"unsupported message version {hello.message_version} on cloud "
-                f"{LWD_MESSAGE_VERSION}"
             )
         if hello.dp_rank != self._dp_rank:
             return (

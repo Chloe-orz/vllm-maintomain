@@ -330,10 +330,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         local = self.lwd_config.instance.dp[dp_rank]
         return f"tcp://{local.addr}:{port}"
 
-    def _lwd_decode(
-        self, payload: bytes, *, message_version: int
-    ) -> tuple[LwdEdgeToCloudMessage, LwdExtra]:
-        return lwd_decode_edge_to_cloud(payload, message_version=message_version)
+    def _lwd_decode(self, payload: bytes) -> tuple[LwdEdgeToCloudMessage, LwdExtra]:
+        return lwd_decode_edge_to_cloud(payload)
 
     def _lwd_handle_peer_registered(self, peer: LwdPeer) -> None:
         """Engine thread: remember the edge and send it the scheduling
@@ -992,7 +990,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             block_hasher=block_hasher if local_hasher is not None else None,
             reasoning_ended=req_notify.reasoning_ended,
             reasoning_parser_kwargs=lwd_decode_reasoning_parser_kwargs(
-                extra.reasoning_parser_kwargs
+                req_notify.reasoning_parser_kwargs
             ),
         )
         request.lwd_mrope_positions = extra.mrope_positions

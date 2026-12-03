@@ -441,10 +441,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             client.shutdown()
         super().shutdown()
 
-    def _lwd_decode(
-        self, payload: bytes, *, message_version: int
-    ) -> tuple[LwdCloudToEdgeMessage, LwdExtra]:
-        return lwd_decode_cloud_to_edge(payload, message_version=message_version)
+    def _lwd_decode(self, payload: bytes) -> tuple[LwdCloudToEdgeMessage, LwdExtra]:
+        return lwd_decode_cloud_to_edge(payload)
 
     def _lwd_connection_of(self, peer: LwdPeer) -> LwdConnectionId:
         # Runtime-added connections first (keyed read on the IO thread),
@@ -1021,12 +1019,12 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     )
                 ),
                 reasoning_ended=reasoning_ended,
+                reasoning_parser_kwargs=reasoning_parser_kwargs,
                 **values,
             ),
             extra=LwdExtra(
                 image_placeholder_spans=metadata.image_placeholder_spans,
                 mrope_positions=self.scheduler.lwd_mrope_positions(request.request_id),
-                reasoning_parser_kwargs=reasoning_parser_kwargs,
             ),
         )
 

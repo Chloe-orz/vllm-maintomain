@@ -1047,7 +1047,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                     offset=offset,
                     num_tokens=num_tokens,
                     prefix_nonce=getattr(request, "lwd_prefix_nonce", 0),
-                    extra=LwdExtra(has_mrope=True) if req_has_mrope else b"",
+                    extra=LwdExtra(has_mrope=True) if req_has_mrope else None,
                 )
             )
             req_ids.append(request_id)

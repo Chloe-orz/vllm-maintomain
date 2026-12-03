@@ -6,19 +6,20 @@ Ported from the `prefill_only_chunked_prefill_mm` branch. Messages carry
 scheduling metadata only; tensors travel on the data plane. The control link
 treats them as opaque payloads.
 
-The message decoder reads the shared fields before decoding the required
-extra block using the direction and connection version.
+Each message and range item carries an extra map. Decoders read its names
+alongside the fixed fields, then decode values for known extra fields.
 """
 
 import dataclasses
 import json
-from typing import Any, Literal, TypeAlias, TypeVar, cast
+from typing import Any, TypeAlias, TypeVar, cast
 
 import msgspec
 
-T = TypeVar("T")
+from vllm.lwd_logger import lwd_logger
 
-LWD_MESSAGE_VERSION = 5
+T = TypeVar("T")
+_LwdExtraMap: TypeAlias = dict[str, msgspec.Raw]
 
 LWD_NOT_FINISHED = -1
 """`LwdC2eNotify.finish_reasons` value of a request still running."""
@@ -36,8 +37,8 @@ class LwdRangeItem(msgspec.Struct, gc=False):  # type: ignore[call-arg]
     """Out-of-band embedding refill after cloud preemption."""
     prefix_nonce: int = 0
     """Generation of the request that owns this chunk."""
-    extra: "bytes | LwdExtra" = b""
-    """Business values during assembly, encoded bytes on the wire."""
+    extra: "_LwdExtraMap | LwdExtra | None" = None
+    """An extra map on the wire, with typed values on each assembled item."""
 
 
 class LwdRangeNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -49,7 +50,7 @@ class LwdRangeNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-a
     seqno: int
     """Batch number pairing the batch with its data-plane transfer."""
     items: list[LwdRangeItem] = []
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdRequestNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -97,7 +98,9 @@ class LwdRequestNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call
     reasoning_ended: bool | None = None
     """Initial reasoning-ended state computed by the edge frontend; the cloud
     seeds its grammar gate from this instead of defaulting to thinking=True."""
-    extra: bytes = b""
+    reasoning_parser_kwargs: str = ""
+    """JSON template arguments so the cloud and edge use the same grammar gate."""
+    extra: _LwdExtraMap | None = None
 
 
 def lwd_encode_structured_outputs(params: Any) -> str:
@@ -188,7 +191,7 @@ class LwdAbortNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-a
     request_id: str
     prefix_nonce: int = 0
     """Generation to abort; zero is the legacy form."""
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdGenChainNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -197,7 +200,7 @@ class LwdGenChainNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[cal
     request_id: str
     block_hashes: list[bytes] = []
     block_size: int = 0
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdFinishNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -208,7 +211,7 @@ class LwdFinishNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-
     completion_tokens: int
     full_block_hashes: list[bytes] = []
     publish_cache: bool = True
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdCloudParamsNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -232,7 +235,7 @@ class LwdCloudParamsNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[
     prefix_alignment_required: bool = False
     prefix_use_eagle: bool = False
     prefix_hash_block_size: int = 0
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdPrefixReadyNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -244,7 +247,7 @@ class LwdPrefixReadyNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[
     error: str = ""
     replay_start: int = -1
     """First prompt row the edge must send for bounded replay; -1 when absent."""
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdRefillNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -255,7 +258,7 @@ class LwdRefillNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-
     end_row: int
     prefix_nonce: int = 0
     """Request generation that requested this refill; zero is the legacy form."""
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdC2eNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -280,7 +283,7 @@ class LwdC2eNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg
     edge skips sampling."""
     prefix_nonces: list[int] = []
     """Generation of each request row, aligned with req_ids."""
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 class LwdCloudHeartbeat(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg]
@@ -295,7 +298,7 @@ class LwdCloudHeartbeat(msgspec.Struct, gc=False, tag=True):  # type: ignore[cal
     per cloud process launch, i.e. the epoch of this DP rank."""
 
     boot_id: str
-    extra: bytes = b""
+    extra: _LwdExtraMap | None = None
 
 
 LwdEdgeToCloudMessage: TypeAlias = (
@@ -315,112 +318,89 @@ LwdCloudToEdgeMessage: TypeAlias = (
 LwdMessage: TypeAlias = LwdEdgeToCloudMessage | LwdCloudToEdgeMessage
 
 
-class LwdExtra(msgspec.Struct, gc=False):  # type: ignore[call-arg]
-    """Business values supplied to or returned by the message functions."""
+# msgspec requires the in-memory struct and the wire map to have distinct
+# shapes in LwdRangeItem.extra. The encoder always sends the map.
+class LwdExtra(msgspec.Struct, gc=False, array_like=True):  # type: ignore[call-arg]
+    """In-memory extra values, kept distinct from wire maps in the item type."""
 
     has_mrope: bool = False
     image_placeholder_spans: list[int] = []
     """Flattened `(start, length, token_id)` runs for cloud image routing."""
     mrope_positions: bytes = b""
     """Contiguous int64 [3, num_prompt_tokens] positions for the full prompt."""
-    reasoning_parser_kwargs: str = ""
-    """JSON template arguments so the cloud and edge use the same grammar gate."""
-
-
-class LwdEdgeToCloudExtraV5(  # type: ignore[call-arg]
-    msgspec.Struct, gc=False, omit_defaults=True, forbid_unknown_fields=True
-):
-    """Wire format for extra fields sent by a v5 edge."""
-
-    has_mrope: bool = False
-    image_placeholder_spans: list[int] = []
-    mrope_positions: bytes = b""
-    reasoning_parser_kwargs: str = ""
-
-
-class LwdCloudToEdgeExtraV5(  # type: ignore[call-arg]
-    msgspec.Struct, gc=False, forbid_unknown_fields=True
-):
-    """Wire format for extra fields sent to a v5 edge."""
 
 
 _LWD_EDGE_TO_CLOUD_DECODER = msgspec.msgpack.Decoder(LwdEdgeToCloudMessage)
 _LWD_CLOUD_TO_EDGE_DECODER = msgspec.msgpack.Decoder(LwdCloudToEdgeMessage)
 
-_LwdMessageDirection: TypeAlias = Literal["edge_to_cloud", "cloud_to_edge"]
-_LWD_EXTRA_FORMATS: dict[tuple[int, _LwdMessageDirection], type[msgspec.Struct]] = {
-    (5, "edge_to_cloud"): LwdEdgeToCloudExtraV5,
-    (5, "cloud_to_edge"): LwdCloudToEdgeExtraV5,
+_LWD_EXTRA_DEFAULTS = LwdExtra()
+_LWD_EXTRA_FIELD_DECODERS = {
+    field.name: msgspec.msgpack.Decoder(field.type)
+    for field in msgspec.structs.fields(LwdExtra)
+}
+_LWD_EXTRA_FIELDS: dict[
+    type[LwdMessage | LwdRangeItem], dict[str, msgspec.msgpack.Decoder]
+] = {
+    LwdRequestNotify: {
+        name: _LWD_EXTRA_FIELD_DECODERS[name]
+        for name in ("image_placeholder_spans", "mrope_positions")
+    },
+    LwdRangeItem: {"has_mrope": _LWD_EXTRA_FIELD_DECODERS["has_mrope"]},
 }
 
 
-def lwd_supports_message_version(message_version: int) -> bool:
-    return (message_version, "edge_to_cloud") in _LWD_EXTRA_FORMATS and (
-        message_version,
-        "cloud_to_edge",
-    ) in _LWD_EXTRA_FORMATS
+def _lwd_decode_extra(part: LwdMessage | LwdRangeItem) -> dict[str, Any]:
+    fields = part.extra
+    if not isinstance(fields, dict):
+        block = "item extra" if isinstance(part, LwdRangeItem) else "extra"
+        raise msgspec.ValidationError(f"Missing or invalid LWD {block} map")
+    if not fields:
+        return {}
+
+    known_fields = _LWD_EXTRA_FIELDS.get(type(part))
+    values: dict[str, Any] = {}
+    # Scan field names even when this message has no known extras so deleted
+    # fields are logged. Decode values only for fields that still exist.
+    for name, raw in fields.items():
+        decoder = known_fields.get(name) if known_fields is not None else None
+        if decoder is None:
+            lwd_logger.error(
+                "[comm] %s.extra: unknown field %r; skipped", type(part).__name__, name
+            )
+            continue
+        values[name] = decoder.decode(raw)
+    return values
 
 
-def _lwd_extra_format(
-    message_version: int, direction: _LwdMessageDirection
-) -> type[msgspec.Struct]:
-    extra_type = _LWD_EXTRA_FORMATS.get((message_version, direction))
-    if extra_type is None:
-        raise msgspec.ValidationError(
-            f"Unsupported LWD message version {message_version} for {direction}"
-        )
-    return extra_type
+def _lwd_extra_fields(
+    part: LwdMessage | LwdRangeItem, extra: LwdExtra | None = None
+) -> dict[str, Any]:
+    value = part.extra if extra is None else extra
+    known_fields = _LWD_EXTRA_FIELDS.get(type(part))
+    if value is None or not known_fields:
+        return {}
+    if isinstance(value, LwdExtra):
+        fields: dict[str, Any] = {}
+        for name in known_fields:
+            field_value = getattr(value, name)
+            if field_value != getattr(_LWD_EXTRA_DEFAULTS, name):
+                fields[name] = field_value
+        return fields
+    return {name: raw for name, raw in value.items() if name in known_fields}
 
 
 def lwd_encode_message(
     message: LwdMessage,
     *,
-    message_version: int = LWD_MESSAGE_VERSION,
     extra: LwdExtra | None = None,
 ) -> bytes:
-    """Encode the extra fields and the full message for the connection."""
-    direction: _LwdMessageDirection = (
-        "edge_to_cloud"
-        if isinstance(message, LwdEdgeToCloudMessage)
-        else "cloud_to_edge"
-    )
-    extra_type = _lwd_extra_format(message_version, direction)
-    from_lwd_extra = getattr(extra_type, "from_lwd_extra", None)
-    range_items = message.items if isinstance(message, LwdRangeNotify) else ()
-    items: list[LwdRangeItem] = []
-    message_extra = b""
-    empty_extra = b""
-    for part in (message, *range_items):
-        fields = extra if part is message and extra is not None else part.extra
-        if isinstance(fields, LwdExtra):
-            wire_fields = (
-                from_lwd_extra(fields)
-                if from_lwd_extra is not None
-                else extra_type(
-                    **{
-                        name: getattr(fields, name)
-                        for name in extra_type.__struct_fields__
-                    }
-                )
-            )
-            wire_extra = msgspec.msgpack.encode(wire_fields)
-        elif fields:
-            msgspec.msgpack.decode(fields, type=extra_type)
-            wire_extra = fields
-        else:
-            if not empty_extra:
-                defaults = (
-                    from_lwd_extra(LwdExtra())
-                    if from_lwd_extra is not None
-                    else extra_type()
-                )
-                empty_extra = msgspec.msgpack.encode(defaults)
-            wire_extra = empty_extra
-        if isinstance(part, LwdRangeItem):
-            items.append(msgspec.structs.replace(part, extra=wire_extra))
-        else:
-            message_extra = wire_extra
+    """Encode the fixed fields and extra maps together."""
+    message_extra = _lwd_extra_fields(message, extra)
     if isinstance(message, LwdRangeNotify):
+        items = [
+            msgspec.structs.replace(item, extra=_lwd_extra_fields(item))
+            for item in message.items
+        ]
         message = msgspec.structs.replace(message, extra=message_extra, items=items)
     else:
         message = msgspec.structs.replace(message, extra=message_extra)
@@ -428,41 +408,25 @@ def lwd_encode_message(
 
 
 def lwd_decode_edge_to_cloud(
-    data: bytes | memoryview, *, message_version: int
+    data: bytes | memoryview,
 ) -> tuple[LwdEdgeToCloudMessage, LwdExtra]:
-    """Decode a cloud-bound message and its extra for the connection."""
+    """Decode a cloud-bound message and the extra on each item, if present."""
     message = _LWD_EDGE_TO_CLOUD_DECODER.decode(data)
-    if not isinstance(message.extra, bytes) or not message.extra:
-        raise msgspec.ValidationError("Missing required LWD extra block")
-    extra_type = _lwd_extra_format(message_version, "edge_to_cloud")
-    wire_extra = msgspec.msgpack.decode(message.extra, type=extra_type)
-    to_lwd_extra = getattr(wire_extra, "to_lwd_extra", None)
-    extra = (
-        to_lwd_extra()
-        if to_lwd_extra is not None
-        else LwdExtra(**msgspec.structs.asdict(wire_extra))
-    )
+    extra = LwdExtra(**_lwd_decode_extra(message))
+    # Raw values reference the received packet. Keep only the decoded values.
+    message.extra = None
     if isinstance(message, LwdRangeNotify):
         for item in message.items:
-            if not isinstance(item.extra, bytes) or not item.extra:
-                raise msgspec.ValidationError("Missing or invalid LWD item extra bytes")
-            msgspec.msgpack.decode(item.extra, type=extra_type)
+            values = _lwd_decode_extra(item)
+            item.extra = LwdExtra(**values) if values else None
     return message, extra
 
 
 def lwd_decode_cloud_to_edge(
-    data: bytes | memoryview, *, message_version: int
+    data: bytes | memoryview,
 ) -> tuple[LwdCloudToEdgeMessage, LwdExtra]:
-    """Decode an edge-bound message and its extra for the connection."""
+    """Decode an edge-bound message and its extra."""
     message = _LWD_CLOUD_TO_EDGE_DECODER.decode(data)
-    if not isinstance(message.extra, bytes) or not message.extra:
-        raise msgspec.ValidationError("Missing required LWD extra block")
-    extra_type = _lwd_extra_format(message_version, "cloud_to_edge")
-    wire_extra = msgspec.msgpack.decode(message.extra, type=extra_type)
-    to_lwd_extra = getattr(wire_extra, "to_lwd_extra", None)
-    extra = (
-        to_lwd_extra()
-        if to_lwd_extra is not None
-        else LwdExtra(**msgspec.structs.asdict(wire_extra))
-    )
+    extra = LwdExtra(**_lwd_decode_extra(message))
+    message.extra = None
     return message, extra
