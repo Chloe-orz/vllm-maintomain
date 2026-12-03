@@ -95,8 +95,8 @@ class _LwdHeartbeatTick:
 
 
 _LWD_HEARTBEAT_TICK = _LwdHeartbeatTick()
-# Start with both reply fields so the test can compare what the old edge reads.
-_LWD_TEST_REPLY_EXTRA = LwdExtra(optional_reply_hint=7, required_reply_hint=1)
+# Drop the optional field while keeping the old edge's required value.
+_LWD_TEST_REPLY_EXTRA = LwdExtra(required_reply_hint=1)
 
 
 def _lwd_log_sent_to_edge(peer: LwdPeer, message: LwdCloudToEdgeMessage) -> None:
