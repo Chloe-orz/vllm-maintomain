@@ -44,7 +44,6 @@ from vllm.distributed.parallel_state import (
 )
 from vllm.envs import enable_envs_cache
 from vllm.logger import configure_logging, init_logger
-from vllm.lwd_logger import lwd_logger
 from vllm.platforms import current_platform
 from vllm.tracing import instrument, maybe_init_worker_tracer
 from vllm.utils import numa_utils
@@ -1195,7 +1194,6 @@ class WorkerProc:
         stream = getattr(self, "_lwd_harvest_stream", None)
         if stream is None:
             stream = self._lwd_harvest_stream = torch.npu.Stream()
-        started = time.monotonic()
         with torch.npu.stream(stream):
             for _, buf, meta_dev, _, _, _, _, _, ready_event in copies:
                 stream.wait_event(ready_event)
@@ -1227,12 +1225,6 @@ class WorkerProc:
                 seqno,
                 connection,
             )
-        lwd_logger.info(
-            "[Lwd][perf] meta-harvest edges=%d dur=%.2fms ts=%.3f",
-            len(copies),
-            (time.monotonic() - started) * 1000,
-            time.monotonic(),
-        )
         return harvested
 
     def handle_output(self, output: Any):
