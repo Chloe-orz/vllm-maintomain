@@ -27,6 +27,7 @@ import torch
 
 import vllm.envs as envs
 from vllm.config import VllmConfig
+from vllm.config.lwd import LwdConnectionId
 from vllm.distributed import destroy_distributed_environment, destroy_model_parallel
 from vllm.distributed.device_communicators.shm_broadcast import Handle, MessageQueue
 from vllm.distributed.ec_transfer.ec_connector.utils import ECOutputAggregator
@@ -1161,9 +1162,14 @@ class WorkerProc:
             n_dev = meta_dev.numel()
             n_seg = len(seg_lens_host) if seg_lens_host is not None else 0
             n_meta = n_dev + n_seg
-            buffers = getattr(self, "_lwd_harvest_pinned_by_connection", None)
+            buffers: dict[LwdConnectionId, torch.Tensor] | None = getattr(
+                self, "_lwd_harvest_pinned_by_connection", None
+            )
             if buffers is None:
-                buffers = self._lwd_harvest_pinned_by_connection = {}
+                self._lwd_harvest_pinned_by_connection: dict[
+                    LwdConnectionId, torch.Tensor
+                ] = {}
+                buffers = self._lwd_harvest_pinned_by_connection
             buf = buffers.get(connection)
             if buf is None or buf.numel() < n_meta:
                 buf = buffers[connection] = torch.empty(
