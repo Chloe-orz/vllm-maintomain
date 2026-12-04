@@ -18,7 +18,7 @@ The default LWD data plane (see [lwd_data_plane.md](lwd_data_plane.md)) runs ins
 ```yaml
 deployment:
   mode: 0
-  scene: single_instance
+  scene: lwd_cluster
   edges_num: 1
   clouds_num: 1
   data_plane_comm: host          # device | host
@@ -172,7 +172,7 @@ Anything that needs libucp, RoCE hardware or an NPU requires verification on the
 
 ## Multi-edge and multi-cloud
 
-`cloud_share` (several edges share one cloud DP), `lwd_cluster` (one edge reaches every cloud) and `edge_share` are supported in host mode. Constraints:
+`edge_share` and `lwd_cluster` (the full-mesh family: one-edge-one-cloud, several edges sharing one cloud DP, or one edge reaching every cloud) are supported in host mode. Constraints:
 
 - one listener per cloud DP, shared by every edge connected to it;
 - edge `tensor_parallel_size=1`; cloud TP is unrestricted;
