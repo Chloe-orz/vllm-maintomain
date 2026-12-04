@@ -20,6 +20,7 @@ from .qwen3_5 import build_qwen35_edge_model
 LwdEdgeBuilder = Callable[[VllmConfig], torch.nn.Module]
 _BUILDERS: dict[str, LwdEdgeBuilder] = {
     "DeepseekV4ForCausalLM": build_deepseek_v4_edge_model,
+    "DeepseekV4ForConditionalGeneration": build_deepseek_v4_edge_model,
     "DeepseekV41ForCausalLM": build_deepseek_v41_edge_model,
     "Qwen3_5ForConditionalGeneration": build_qwen35_edge_model,
 }
