@@ -1,6 +1,6 @@
 # GPU 边侧迁移 main 并支持 Model Runner V1/V2：设计
 
-> 状态：公共 host、共享执行核心与 GPU V1/V2 薄适配已实现并完成 CPU UT；GPU/NPU 真机 ST 尚未完成。
+> 状态：公共 host、共享执行核心与 GPU V1/V2 薄适配已实现并完成 CPU UT；Qwen3.6-27B 与 DSV4.1 已完成真机精度和长短序列性能对照，其余组合与故障场景待回归。
 >
 > 目标目录：`D:\work\AI_infer\main\main_gpu`。
 >
@@ -12,7 +12,7 @@
 > - 已跑通的 GPU 边侧参考：vllm `support_gpu` 的 V1 实现。
 > - main 已有 MRV2 候选：`docs/design/lwd_model_runner_v2.md` 及其实现。
 >
-> 本文补充 GPU 边侧的 V1/V2 迁移方案，不替代既有 MRV2 云端设计。现有 MRV2 候选尚未完成真机验证，本文也不将其描述为已验证能力。
+> 本文补充 GPU 边侧的 V1/V2 迁移方案，不替代既有 MRV2 云端设计。第 9.4 节记录本次已完成的模型级真机结果；该结果不扩展为 MRV2 全能力或所有 V1/V2 组合均已验证。
 
 ## 1. 背景与目标
 
@@ -50,7 +50,7 @@ main 已存在：
 - Ascend `worker/lwd_edge_model/v2/model_runner.py` 中的 NPU V2 薄 runner。
 - `runner_kind` 的 engine/worker 一致性检查和边云握手校验。
 
-这套候选以 NPU 为主要目标，且设计文档明确标记为尚未完成真机验证。GPU 迁移应复用其执行边界和版本协议，但不能直接依赖 Ascend 模块。
+这套候选以 NPU 为主要目标，既有文档未将 MRV2 全能力标记为已完成真机验收。GPU 迁移应复用其执行边界和版本协议，但不能直接依赖 Ascend 模块；第 9.4 节的模型级结果也不能替代各 runner 与图模式的逐项验收。
 
 ### 2.3 不能直接复用原生 V2 完整加载链
 
@@ -243,8 +243,7 @@ worker 只负责：
 
 | 边侧 | 云侧 | 数据面 | 目标状态 |
 | --- | --- | --- | --- |
-| GPU V1 | NPU V1 | host UCX | 参考路径已验证；main 迁移代码与 CPU UT 完成，真机待回归 |
-| GPU V2 | NPU V2 | host UCX | main 代码与 CPU UT 完成，真机待验证 |
+| GPU V1/V2（边云版本必须一致） | NPU 同版本 | host UCX | Qwen3.6-27B、DSV4.1 真机精度正常，长短序列性能与 main 基本一致；未逐项覆盖的版本和场景待回归 |
 | NPU V1 | NPU V1 | HCCL 或 host UCX | 公共代码上移与 CPU UT 完成，真机待回归 |
 | NPU V2 | NPU V2 | HCCL 或 host UCX | 保留 main 候选并补验证 |
 | V1 | V2 | 任意 | 握手拒绝 |
@@ -310,7 +309,18 @@ NPU->NPU 必须回归：
 - 普通 Windows Python UT 已覆盖 host 后端构造、真实小模型 builder、V1/V2 dummy 加载、空 KV、非空 KV 拒绝、无 V2 model-state/sampler、worker 版本选择与边云版本握手。
 - vllm 的 host、模型和 V1/V2 合并回归为 16 passed，版本握手为 7 passed；Ascend 数据面与边侧回归为 156 passed，云侧 worker restart 为 4 passed。
 - Ascend 回归另有一条与本次无关的既有失败：`test_edge_share_shared_engine_owns_every_logical_edge` 的测试数据让不同地址的 cloud 使用不同 `ctrl_port`，被公共拓扑校验拒绝。本次未通过修改业务校验或测试数据掩盖它。
-- 两仓均执行变更文件 pre-commit；未运行 WSL，也未执行 GPU/NPU 真机 ST。当前结果不能替代第 9.2 节的真机验收。
+- 两仓均执行变更文件 pre-commit；未运行 WSL。真机结果见第 9.4 节，不再记为“未执行 GPU/NPU 真机 ST”；第 9.2 节其余组合和故障场景仍需按矩阵回归。
+
+### 9.4 真机验证结果
+
+以下结果来自实际部署环境中的两仓联合真机验证，由验证执行者提供；本文不补造未提供的日志、截图或性能数值。
+
+| 模型 | 精度 | 短序列性能 | 长序列性能 |
+| --- | --- | --- | --- |
+| Qwen3.6-27B | 正常 | 与 main 基本一致 | 与 main 基本一致 |
+| DSV4.1 | 正常 | 与 main 基本一致 | 与 main 基本一致 |
+
+本结果覆盖当前实际部署配置，不扩展标记为 V1/V2 全组合、NPU->NPU HCCL、sidecar、多连接、prefix/refill、preemption、abort、重连及其他故障场景均已验收；这些项目仍按第 9.2 节回归。
 
 ## 10. 实施顺序与功能提交边界
 
