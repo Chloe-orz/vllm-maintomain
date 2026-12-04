@@ -392,7 +392,11 @@ class LwdBaseUcxChannelIo:
             if lwd_observability.enabled:
                 lwd_observability.heartbeat("ucx_sender", state=f"{self.tag} waiting")
             try:
-                task = self._sq.get(timeout=1.0) if lwd_observability.enabled else self._sq.get()
+                task = (
+                    self._sq.get(timeout=1.0)
+                    if lwd_observability.enabled
+                    else self._sq.get()
+                )
             except queue.Empty:
                 continue
             if task is None:

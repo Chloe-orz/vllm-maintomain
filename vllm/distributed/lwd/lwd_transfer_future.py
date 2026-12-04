@@ -63,7 +63,6 @@ class LwdTransferFuture:
 
     def _mark_posted(self) -> None:
         """Count the actual HCCL/UCX submission exactly once."""
-
         if not lwd_observability.enabled:
             return
         with self._lock:
@@ -72,11 +71,12 @@ class LwdTransferFuture:
             self._posted_observed = True
         request = self._request
         event = "SEND_POSTED" if request.op == "send" else "RECV_POSTED"
-        lwd_observability.count(request.connection, request.channel.name, event, request.seqno)
+        lwd_observability.count(
+            request.connection, request.channel.name, event, request.seqno
+        )
 
     def _observe_completion(self) -> None:
         """Count successful completion exactly once."""
-
         if not lwd_observability.enabled:
             return
         with self._lock:
@@ -85,11 +85,12 @@ class LwdTransferFuture:
             self._completion_observed = True
         request = self._request
         event = "SEND_DONE" if request.op == "send" else "RECV_DONE"
-        lwd_observability.count(request.connection, request.channel.name, event, request.seqno)
+        lwd_observability.count(
+            request.connection, request.channel.name, event, request.seqno
+        )
 
     def _observe_failure(self) -> None:
         """Count a failed terminal exactly once, excluding explicit aborts."""
-
         if not lwd_observability.enabled:
             return
         with self._lock:
@@ -98,7 +99,9 @@ class LwdTransferFuture:
             self._completion_observed = True
         request = self._request
         event = "SEND_FAILED" if request.op == "send" else "RECV_FAILED"
-        lwd_observability.count(request.connection, request.channel.name, event, request.seqno)
+        lwd_observability.count(
+            request.connection, request.channel.name, event, request.seqno
+        )
 
     # ------------------------------------------------------------------ #
     # Deferred (out-of-order sequenced) support                           #
@@ -292,7 +295,9 @@ class LwdTransferFuture:
     # Lifecycle                                                           #
     # ------------------------------------------------------------------ #
 
-    def _finalize(self, error: BaseException | None = None, *, aborted: bool = False) -> None:
+    def _finalize(
+        self, error: BaseException | None = None, *, aborted: bool = False
+    ) -> None:
         """Exactly-once terminal bookkeeping: release the send keepalive.
         With ``error`` the future completes in ERROR state immediately
         (abort/skip path) so waiters fail promptly instead of timing out."""
