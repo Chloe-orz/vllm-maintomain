@@ -43,12 +43,12 @@ SCHED_PATH = (
 
 # 1E1C edge_share: two one-to-one pairs (edge i -> cloud i).
 EDGE_SHARE = ("edge_share", 2, 2)
-# 2E1C cloud_share: two edges sharing one cloud, full mesh.
-CLOUD_SHARE = ("cloud_share", 2, 1)
+# 2E1C lwd_cluster: two edges sharing one cloud, full mesh.
+SHARED_CLOUD = ("lwd_cluster", 2, 1)
 # 2E2C lwd_cluster: full mesh.
 LWD_CLUSTER = ("lwd_cluster", 2, 2)
-# 1E1C single instance.
-SINGLE_INSTANCE = ("single_instance", 1, 1)
+# 1E1C lwd_cluster: a single edge/cloud pair.
+SINGLE_PAIR = ("lwd_cluster", 1, 1)
 
 
 def _topology(
@@ -67,6 +67,9 @@ def _topology(
     """
     scene, edges, clouds = shape
     shared_edge = scene == "edge_share"
+    # Multi-connection topologies require enabled coordination (with an
+    # advertised coord_port on every cloud DP); 1E1C keeps it optional.
+    coordinated = scene != "edge_share" and (edges > 1 or clouds > 1)
     edge_entries: list[dict[str, Any]] = [
         {
             "id": edge_id,
@@ -84,6 +87,8 @@ def _topology(
             **(
                 {"coordination": {"enabled": True, "placement_only": True}}
                 if host_comm
+                else {"coordination": {"enabled": True}}
+                if coordinated
                 else {}
             ),
         }
@@ -109,6 +114,8 @@ def _topology(
                             "coord_url": f"http://127.0.0.1:{8100 + cloud_id}",
                         }
                         if host_comm
+                        else {"coord_port": 8100 + cloud_id}
+                        if coordinated
                         else {}
                     ),
                 }
@@ -116,6 +123,8 @@ def _topology(
             **(
                 {"coordination": {"enabled": True, "listen_host": "0.0.0.0"}}
                 if host_comm
+                else {"coordination": {"enabled": True}}
+                if coordinated
                 else {}
             ),
         }
@@ -179,7 +188,7 @@ class TestAttachSceneValidation:
         assert config.api.primary == 0
 
     def test_host_comm_rejects_attach_outside_edge_share(self) -> None:
-        for shape in (CLOUD_SHARE, LWD_CLUSTER):
+        for shape in (SHARED_CLOUD, LWD_CLUSTER):
             with pytest.raises(ValueError, match="only valid for scene=edge_share"):
                 _lwd(
                     shape,
@@ -194,7 +203,7 @@ class TestAttachSceneValidation:
         # api block on the device plane as well.
         with pytest.raises(ValueError, match="only valid for scene=edge_share"):
             _lwd(
-                SINGLE_INSTANCE,
+                SINGLE_PAIR,
                 "edge",
                 0,
                 api={0: {"rpc_port": self.ENDPOINT}},
@@ -210,7 +219,7 @@ class TestAttachSceneValidation:
             _lwd(EDGE_SHARE, "edge", 1, api={1: {"attach": self.ENDPOINT}})
 
     def test_no_api_block_keeps_an_independent_engine(self) -> None:
-        config = _lwd(SINGLE_INSTANCE, "edge", 0)
+        config = _lwd(SINGLE_PAIR, "edge", 0)
         assert not config.api.requested
         assert len(config.connections) == 1
 
