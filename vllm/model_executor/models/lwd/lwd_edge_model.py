@@ -17,6 +17,8 @@ from vllm.model_executor.models.utils import AutoWeightsLoader, WeightsMapper
 class LwdEdgeModel(nn.Module):
     """Only the modules required for edge embed and rank-replay."""
 
+    finalizes_weights_during_load = False
+
     def __init__(
         self,
         *,
@@ -46,6 +48,9 @@ class LwdEdgeModel(nn.Module):
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.logits_processor(self.lm_head, hidden_states)
+
+    def process_weights_after_loading(self) -> None:
+        pass
 
     def load_weights(
         self,

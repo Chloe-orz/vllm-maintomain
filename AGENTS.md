@@ -21,7 +21,7 @@ LWD (Layerwise Disaggregated) 是基于 vLLM v1 引擎的边云分布式推理�
   | `vllm/v1/lwd_control/control_communication/` | 边云 pub/sub 控制面通信 |
   | `vllm/v1/lwd_comm/data_comm/` | host-host UCX 传输核心 (UHC1): `data_plane_comm=host` 时承载边云数据帧 |
   | `vllm/distributed/lwd/` | 公共数据面类型、future、加扰与 host UCX 装配；按 `cuda`/`npu` 使用 `torch.accelerator`，NPU 不再保存第二份 host 实现 |
-  | `vllm/v1/worker/lwd_edge/`、`vllm/model_executor/models/lwd/` | 设备无关边侧执行核心、GPU V1 worker/runner 与专用模型 loader；仅 embed + lm_head，无 decoder、零层占位或 KV |
+  | `vllm/v1/worker/lwd_edge/`、`vllm/model_executor/models/lwd/` | 设备无关边侧执行核心、GPU V1 worker/runner 与专用模型 loader；仅保留 embed、lm_head 和模型必要的多模态编码模块，无 decoder、零层占位或 KV；DSV4/DSV4.1 复用原生多模态 wrapper |
   | `vllm/v1/worker/gpu/lwd/edge_model_runner.py` | GPU V2 薄生命周期适配；原生 V2 构造 + 专用 edge loader，不进入完整 model-state/sampler 加载 |
   | `vllm/v1/lwd_debug/` | 观测日志 |
   | `vllm/v1/core/sched/phase_scheduler.py` | prefill_only 对照实验臂, 非 LWD 部署使用 |

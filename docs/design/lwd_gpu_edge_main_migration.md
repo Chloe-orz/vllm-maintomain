@@ -1,6 +1,6 @@
 # GPU 边侧迁移 main 并支持 Model Runner V1/V2：设计
 
-> 状态：公共 host、共享执行核心与 GPU V1/V2 薄适配已实现并完成 CPU UT；Qwen3.6-27B 与 DSV4.1 已完成真机精度和长短序列性能对照，其余组合与故障场景待回归。
+> 状态：公共 host、共享执行核心与 GPU V1/V2 薄适配已实现并完成 CPU UT；Qwen3.6-27B 与 DSV4.1 已完成**文本场景**真机精度和长短序列性能对照，DSV4/DSV4.1 多模态专用 wrapper 已完成模型级回归，其余组合、多模态真机与故障场景待回归。
 >
 > 目标目录：`D:\work\AI_infer\main\main_gpu`。
 >
@@ -184,10 +184,12 @@ worker 的直调边界必须保证原生 V2 的 model-state、sampler 和完整 
 
 将 `vllm/model_executor/models/lwd/` 的现有实现迁移到 main：
 
-- `LwdEdgeModel` 只保留 embed、lm_head、logits processor 和权重加载接口；
+- `LwdEdgeModel` 只保留 embed、lm_head、logits processor 和权重加载接口；禁止在加载结束后按完整语言模型做后处理；
 - Qwen3.5 复用模型接口，但不创建 decoder layers；
-- DSV4/DSV4.1 只构建 embed 与 lm_head，并保留各自权重映射；
-- `LwdEdgeModelLoader` 继续通过 `get_model_loader()` 委托实际权重 IO，不复制 default loader。
+- DSV4/DSV4.1 多模态模型复用各自原生 wrapper 的 `embed_multimodal`、`embed_input_ids`、视觉塔、aligner 和 delimiter 参数，语言子模型仍只包含 embed 与 lm_head；
+- DSV4 纯文本配置继续使用原有轻量 `LwdEdgeModel`，不强制构造多模态 wrapper；
+- 外层 VL 权重 mapper 统一映射 checkpoint，嵌套语言模型不再重复改写 `embed.weight`/`head.weight`；
+- `LwdEdgeModelLoader` 同时识别 DSV4 的条件生成架构，并继续通过 `get_model_loader()` 委托实际权重 IO，不复制 default loader。
 
 V1 和 V2 必须使用同一个 builder 注册表。未知 architecture 必须在加载时明确报错。
 
@@ -243,7 +245,7 @@ worker 只负责：
 
 | 边侧 | 云侧 | 数据面 | 目标状态 |
 | --- | --- | --- | --- |
-| GPU V1/V2（边云版本必须一致） | NPU 同版本 | host UCX | Qwen3.6-27B、DSV4.1 真机精度正常，长短序列性能与 main 基本一致；未逐项覆盖的版本和场景待回归 |
+| GPU V1/V2（边云版本必须一致） | NPU 同版本 | host UCX | Qwen3.6-27B、DSV4.1 **文本场景**真机精度正常，长短序列性能与 main 基本一致；多模态完成模型级回归，图片输入真机及其他版本和场景待回归 |
 | NPU V1 | NPU V1 | HCCL 或 host UCX | 公共代码上移与 CPU UT 完成，真机待回归 |
 | NPU V2 | NPU V2 | HCCL 或 host UCX | 保留 main 候选并补验证 |
 | V1 | V2 | 任意 | 握手拒绝 |
@@ -282,6 +284,10 @@ worker 只负责：
 8. V1/V2 不匹配的 engine/worker/边云握手均失败。
 9. GPU/NPU host 后端的设备 index、stream、event 和 shutdown 行为回归。
 10. 既有 V1 测试全部迁移并运行，不能通过删除测试掩盖接口变化。
+11. DSV4/DSV4.1 多模态 builder 必须经真实 `ModelConfig` 和 `LwdEdgeModelLoader` 构造，保留原生视觉编码与 embedding merge，且不创建 decoder。
+12. 使用真实 safetensors checkpoint 走完整 `loader.load_model()`，逐参数校验视觉、aligner、delimiter、有效词表 embedding 与 lm_head 权重。
+13. DSV4 纯文本配置仍构造轻量语言模型，DSV4.1 保留原生多模态 wrapper；未知 architecture 继续 fail-fast。
+14. LWD 模型测试目录必须接入现有 CPU Buildkite 步骤，确保后续改动实际触发回归。
 
 ### 9.2 真机 ST
 
@@ -311,16 +317,53 @@ NPU->NPU 必须回归：
 - Ascend 回归另有一条与本次无关的既有失败：`test_edge_share_shared_engine_owns_every_logical_edge` 的测试数据让不同地址的 cloud 使用不同 `ctrl_port`，被公共拓扑校验拒绝。本次未通过修改业务校验或测试数据掩盖它。
 - 两仓均执行变更文件 pre-commit；未运行 WSL。真机结果见第 9.4 节，不再记为“未执行 GPU/NPU 真机 ST”；第 9.2 节其余组合和故障场景仍需按矩阵回归。
 
-### 9.4 真机验证结果
+### 9.4 文本场景真机验证结果
 
-以下结果来自实际部署环境中的两仓联合真机验证，由验证执行者提供；本文不补造未提供的日志、截图或性能数值。
+以下**文本场景**结果来自实际部署环境中的两仓联合真机验证，由验证执行者提供；本文不补造未提供的日志、截图或性能数值。
 
-| 模型 | 精度 | 短序列性能 | 长序列性能 |
-| --- | --- | --- | --- |
-| Qwen3.6-27B | 正常 | 与 main 基本一致 | 与 main 基本一致 |
-| DSV4.1 | 正常 | 与 main 基本一致 | 与 main 基本一致 |
+| 模型 | 场景 | 精度 | 短序列性能 | 长序列性能 |
+| --- | --- | --- | --- | --- |
+| Qwen3.6-27B | 文本 | 正常 | 与 main 基本一致 | 与 main 基本一致 |
+| DSV4.1 | 文本 | 正常 | 与 main 基本一致 | 与 main 基本一致 |
 
-本结果覆盖当前实际部署配置，不扩展标记为 V1/V2 全组合、NPU->NPU HCCL、sidecar、多连接、prefix/refill、preemption、abort、重连及其他故障场景均已验收；这些项目仍按第 9.2 节回归。
+本结果覆盖当前实际部署的文本配置，不扩展标记为多模态、V1/V2 全组合、NPU->NPU HCCL、sidecar、多连接、prefix/refill、preemption、abort、重连及其他故障场景均已验收；这些项目仍按第 9.2 节回归。
+
+### 9.5 DSV4/DSV4.1 多模态修复与回归
+
+问题只出现在 vllm 的 GPU 专用 edge loader：旧 DSV builder 仅创建文本 embedding/lm_head，丢失视觉塔和原生 `embed_multimodal` 接口；带视觉塔的 DSV4 配置还会被 `ModelConfig` 转成 `DeepseekV4ForConditionalGeneration`，旧注册表没有该 architecture。Ascend 原生视觉模型与云端执行不需要为此复制一份修改。
+
+修复后的 DSV4/DSV4.1 使用原生多模态 wrapper，保留视觉编码、aligner、delimiter 和 embedding merge；语言子模型继续使用无 decoder 的 `LwdEdgeModel`。真实 safetensors 回归覆盖完整加载与 post-load，并检查外层 VL mapper 不会重复改写语言权重名称。
+
+新增或扩展的测试清单（需人工审查）：
+
+| 测试 | 覆盖行为 |
+| --- | --- |
+| `test_deepseek_builders_construct_only_embed_and_head` | DSV4 纯文本轻量路径与 DSV4.1 无 decoder 语言子模型 |
+| `test_deepseek_multimodal_builder_encodes_and_merges_images` | 两种模型经真实配置和 loader 构造，实际执行视觉前向、原生 `embed_multimodal` 与 embedding merge |
+| `test_deepseek_multimodal_loader_loads_real_checkpoint` | 两种模型从真实 safetensors 完整加载，逐参数校验视觉及有效词表权重，覆盖 `embed.weight`/`head.weight` 映射 |
+
+修复前，同一新增回归分别复现 `No dedicated LWD edge builder for DeepseekV4ForConditionalGeneration` 与 `AttributeError: 'LwdEdgeModel' object has no attribute 'embed_multimodal'`。修复后执行：
+
+```bash
+./.venv/Scripts/python.exe -m pytest \
+  --confcutdir=tests/model_executor/models/lwd \
+  tests/model_executor/models/lwd/test_lwd_edge_builders.py \
+  tests/model_executor/models/lwd/test_lwd_edge_model.py -v
+# 9 passed
+
+./.venv/Scripts/python.exe -m pytest \
+  --confcutdir=tests/v1/worker \
+  tests/v1/worker/lwd_edge/test_lwd_edge_worker.py \
+  tests/v1/worker/lwd_edge/test_lwd_edge_execution.py \
+  tests/v1/worker/gpu/lwd/test_edge_model_runner.py -v
+# 11 passed
+```
+
+Windows 本机运行使用 `PYTHONPATH=.test-shims` 提供缺失的外部依赖入口，仅将无 accelerator 环境下的 `torch.accelerator.empty_cache` patch 为 no-op；模型构造、真实权重 IO、post-load 和数值断言均保留。测试目录同时接入现有 CPU LWD Buildkite 步骤。
+
+Ascend 定向 UT 受本机 NPU 依赖阻塞，不能记为通过：常规测试配置探测需要匹配的 vllm 版本与 `deepseek_v4` 配置模块，独立视觉测试还缺 `vllm_ascend._build_info` 或 `torch_npu`；`test_lwd_edge_mm_refill.py` 收集 8 条后在 setup 阶段全部因缺 `_build_info` 报错，并非业务断言失败。
+
+**GPU edge -> NPU cloud 的 DSV4/DSV4.1 图片输入真机精度与性能仍待复测**，上述模型级 GREEN 不替代端到端验收。
 
 ## 10. 实施顺序与功能提交边界
 
@@ -343,6 +386,9 @@ NPU->NPU 必须回归：
 
 6. `docs(lwd): update the GPU edge migration module map`
    完成实现后同步两仓 `AGENTS.md`、模块地图和真机验证状态。
+
+7. `fix(lwd): preserve DeepSeek multimodal edge execution`
+   修复 DSV4/DSV4.1 GPU 边侧原生多模态接口、视觉权重加载与真实 checkpoint 回归，并将模型测试接入 CPU CI。
 
 临时诊断、无关调度试验及其 revert 不纳入迁移提交。
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from safetensors.torch import save_file
 from transformers import DeepseekV4Config, Qwen3_5Config
 
 from vllm.config import DeviceConfig, ModelConfig, VllmConfig, set_current_vllm_config
@@ -21,6 +22,7 @@ from vllm.model_executor.models.lwd.deepseek_v4 import (
     build_deepseek_v4_edge_model,
     build_deepseek_v41_edge_model,
 )
+from vllm.model_executor.models.lwd.lwd_edge_model_loader import LwdEdgeModelLoader
 from vllm.model_executor.models.lwd.qwen3_5 import build_qwen35_edge_model
 from vllm.transformers_utils.configs.deepseek_v41 import DeepseekV41Config
 
@@ -85,13 +87,203 @@ def test_deepseek_builders_construct_only_embed_and_head(
         model = builder(vllm_config)
 
     module_names = {name for name, _ in model.named_modules()}
-    assert "model.embed_tokens" in module_names
-    assert "lm_head" in module_names
+    language_prefix = "language_model." if config_type is DeepseekV41Config else ""
+    assert f"{language_prefix}model.embed_tokens" in module_names
+    assert f"{language_prefix}lm_head" in module_names
     assert not any(
         marker in name
         for name in module_names
+        if name.startswith(language_prefix)
         for marker in ("layers", "norm", "hc_head", "mtp", "moe")
     )
+
+
+def _deepseek_multimodal_config(
+    config_type: type,
+    architecture: str,
+    vision_config: dict[str, int | float],
+) -> DeepseekV4Config | DeepseekV41Config:
+    if config_type is DeepseekV41Config:
+        return config_type(
+            architectures=[architecture],
+            text_config={"hidden_size": 4, "vocab_size": 8},
+            vision_config=vision_config,
+            expert_dtype="fp4",
+        )
+    return config_type(
+        architectures=[architecture],
+        hidden_size=4,
+        vocab_size=8,
+        expert_dtype="fp4",
+        **vision_config,
+    )
+
+
+_DEEPSEEK_MULTIMODAL_PARAMS = [
+    (
+        DeepseekV4Config,
+        "DeepseekV4ForCausalLM",
+        {
+            "vision_n_layers": 1,
+            "vision_dim": 4,
+            "vision_n_heads": 1,
+            "vision_inter_dim": 8,
+            "vision_patch_size": 1,
+            "vision_downsample_ratio": 1,
+            "vision_rope_theta": 10000.0,
+        },
+    ),
+    (
+        DeepseekV41Config,
+        "DeepseekV41ForCausalLM",
+        {
+            "num_hidden_layers": 1,
+            "hidden_size": 4,
+            "num_attention_heads": 1,
+            "intermediate_size": 8,
+            "patch_size": 1,
+            "downsample_ratio": 1,
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "config_type,architecture,vision_config",
+    _DEEPSEEK_MULTIMODAL_PARAMS,
+)
+def test_deepseek_multimodal_builder_encodes_and_merges_images(
+    tmp_path: Path,
+    single_rank: None,
+    monkeypatch: pytest.MonkeyPatch,
+    config_type: type,
+    architecture: str,
+    vision_config: dict[str, int | float],
+) -> None:
+    monkeypatch.setattr("vllm.utils.torch_utils.is_pin_memory_available", lambda: False)
+    hf_config = _deepseek_multimodal_config(config_type, architecture, vision_config)
+    vllm_config = _vllm_config(tmp_path, hf_config)
+    vllm_config.compilation_config.custom_ops = ["none", "-silu_and_mul"]
+    loader = LwdEdgeModelLoader(vllm_config.load_config, vllm_config)
+
+    with set_current_vllm_config(vllm_config):
+        model = loader.create_model(vllm_config, vllm_config.model_config)
+
+    patch_size = vllm_config.model_config.hf_config.vision_patch_size
+    patches = (
+        torch.arange(3 * patch_size * patch_size, dtype=torch.float32).reshape(
+            1, 3, patch_size, patch_size
+        )
+        / 10
+    )
+    image_kwargs: dict[str, torch.Tensor] = {
+        "patches": patches,
+        "vit_grid": torch.tensor([[1, 1]]),
+        "llm_grid": torch.tensor([[1, 1]]),
+    }
+    if config_type is DeepseekV41Config:
+        from vllm.models.deepseek_v41.common.mm_preprocess import (
+            IMAGE,
+            IMAGE_END,
+            IMAGE_START,
+        )
+
+        image_kwargs["types"] = torch.tensor([IMAGE_START, IMAGE, IMAGE_END])
+    else:
+        image_kwargs["perm"] = torch.tensor([0])
+
+    embeddings = model.embed_multimodal(**image_kwargs)
+    image_embedding = model.aligner(
+        model.vision(patches.to(vllm_config.model_config.dtype), 1, 1), 1, 1
+    )
+    if config_type is DeepseekV41Config:
+        assert len(embeddings) == 1
+        assert embeddings[0].shape == (3, 4)
+        torch.testing.assert_close(embeddings[0][1:2], image_embedding)
+    else:
+        torch.testing.assert_close(embeddings, (image_embedding,))
+
+    module_names = {name for name, _ in model.named_modules()}
+    assert "vision" in module_names
+    assert "aligner" in module_names
+    assert "language_model.model.embed_tokens" in module_names
+    assert "language_model.lm_head" in module_names
+    assert not any(
+        marker in name
+        for name in module_names
+        if name.startswith("language_model.")
+        for marker in ("layers", "norm", "hc_head", "mtp", "moe")
+    )
+
+    merged = model.embed_input_ids(
+        torch.ones(embeddings[0].shape[0], dtype=torch.long),
+        embeddings,
+        is_multimodal=torch.ones(embeddings[0].shape[0], dtype=torch.bool),
+    )
+    torch.testing.assert_close(merged, embeddings[0].to(merged.dtype))
+    model.process_weights_after_loading()
+
+
+@pytest.mark.parametrize(
+    "config_type,architecture,vision_config",
+    _DEEPSEEK_MULTIMODAL_PARAMS,
+)
+def test_deepseek_multimodal_loader_loads_real_checkpoint(
+    tmp_path: Path,
+    single_rank: None,
+    monkeypatch: pytest.MonkeyPatch,
+    config_type: type,
+    architecture: str,
+    vision_config: dict[str, int | float],
+) -> None:
+    monkeypatch.setattr("vllm.utils.torch_utils.is_pin_memory_available", lambda: False)
+    monkeypatch.setattr(torch.accelerator, "empty_cache", lambda: None)
+    hf_config = _deepseek_multimodal_config(config_type, architecture, vision_config)
+    vllm_config = _vllm_config(tmp_path, hf_config)
+    vllm_config.load_config.load_format = "safetensors"
+    loader = LwdEdgeModelLoader(vllm_config.load_config, vllm_config)
+    with set_current_vllm_config(vllm_config):
+        source_model = loader.create_model(vllm_config, vllm_config.model_config)
+
+    generator = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        for parameter in source_model.parameters():
+            if parameter.is_floating_point():
+                parameter.uniform_(-0.1, 0.1, generator=generator)
+    expected_state = {
+        name: tensor.detach().clone().contiguous()
+        for name, tensor in source_model.state_dict().items()
+    }
+    checkpoint = {}
+    expected_loaded = {}
+    language_weights = {
+        "language_model.model.embed_tokens.weight",
+        "language_model.lm_head.weight",
+    }
+    for name, tensor in expected_state.items():
+        original_name = name
+        if name == "language_model.model.embed_tokens.weight":
+            name = "embed.weight"
+        elif name == "language_model.lm_head.weight":
+            name = "head.weight"
+        if original_name in language_weights:
+            tensor = tensor[: hf_config.vocab_size].clone()
+        checkpoint[name] = tensor
+        expected_loaded[original_name] = tensor
+    save_file(checkpoint, str(tmp_path / "model.safetensors"))
+
+    with set_current_vllm_config(vllm_config):
+        loaded_model = loader.load_model(
+            vllm_config=vllm_config, model_config=vllm_config.model_config
+        )
+
+    loaded_state = loaded_model.state_dict()
+    assert loaded_state.keys() == expected_state.keys()
+    for name, expected in expected_loaded.items():
+        actual = loaded_state[name]
+        if name in language_weights:
+            actual = actual[: hf_config.vocab_size]
+        torch.testing.assert_close(actual, expected.to(actual.dtype))
 
 
 def test_qwen35_builder_reuses_native_multimodal_surface_without_decoder(
