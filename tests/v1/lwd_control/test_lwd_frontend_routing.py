@@ -87,7 +87,9 @@ def _topology(
             **(
                 {"coordination": {"enabled": True, "placement_only": True}}
                 if host_comm
-                else {"coordination": {"enabled": True}} if coordinated else {}
+                else {"coordination": {"enabled": True}}
+                if coordinated
+                else {}
             ),
         }
         for edge_id in range(edges)
@@ -112,14 +114,18 @@ def _topology(
                             "coord_url": f"http://127.0.0.1:{8100 + cloud_id}",
                         }
                         if host_comm
-                        else {"coord_port": 8100 + cloud_id} if coordinated else {}
+                        else {"coord_port": 8100 + cloud_id}
+                        if coordinated
+                        else {}
                     ),
                 }
             ],
             **(
                 {"coordination": {"enabled": True, "listen_host": "0.0.0.0"}}
                 if host_comm
-                else {"coordination": {"enabled": True}} if coordinated else {}
+                else {"coordination": {"enabled": True}}
+                if coordinated
+                else {}
             ),
         }
         for cloud_id in range(clouds)
