@@ -5,9 +5,12 @@
 from __future__ import annotations
 
 import ast
+import inspect
 from pathlib import Path
 
 import pytest
+
+from vllm.distributed.lwd.lwd_types import LwdChannelType, LwdTransferRequest
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCES = (
@@ -34,3 +37,19 @@ def test_torch_event_uses_current_device_context(source: Path) -> None:
         "TorchNPU 2.10 rejects that keyword. Create the event inside the "
         "already-established device context instead."
     )
+
+
+def test_receive_buffer_ready_event_is_public_keyword_only() -> None:
+    event = object()
+    request = LwdTransferRequest(
+        channel=LwdChannelType.UP,
+        op="recv",
+        num_elements=1,
+        recv_buffer_ready_event=event,
+    )
+
+    assert request.recv_buffer_ready_event is event
+    parameter = inspect.signature(LwdTransferRequest).parameters[
+        "recv_buffer_ready_event"
+    ]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
