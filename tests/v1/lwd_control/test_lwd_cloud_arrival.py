@@ -268,7 +268,6 @@ def test_w2_rejects_unarrived_rows_and_allows_native_under_scheduling() -> None:
 
     out.num_scheduled_tokens["p"] = 1
     scheduler._lwd_verify_w2(out, [window], decode_exact=1)
-    scheduler._lwd_warn_under_scheduled(out, [window])
 
 
 def test_visible_set_restores_native_preempted_at_head_order(

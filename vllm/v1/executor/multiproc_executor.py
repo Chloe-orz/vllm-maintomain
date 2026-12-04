@@ -27,6 +27,7 @@ import torch
 
 import vllm.envs as envs
 from vllm.config import VllmConfig
+from vllm.config.lwd import LwdConnectionId
 from vllm.distributed import destroy_distributed_environment, destroy_model_parallel
 from vllm.distributed.device_communicators.shm_broadcast import Handle, MessageQueue
 from vllm.distributed.ec_transfer.ec_connector.utils import ECOutputAggregator
@@ -43,7 +44,6 @@ from vllm.distributed.parallel_state import (
 )
 from vllm.envs import enable_envs_cache
 from vllm.logger import configure_logging, init_logger
-from vllm.lwd_logger import lwd_logger
 from vllm.platforms import current_platform
 from vllm.tracing import instrument, maybe_init_worker_tracer
 from vllm.utils import numa_utils
@@ -1161,9 +1161,14 @@ class WorkerProc:
             n_dev = meta_dev.numel()
             n_seg = len(seg_lens_host) if seg_lens_host is not None else 0
             n_meta = n_dev + n_seg
-            buffers = getattr(self, "_lwd_harvest_pinned_by_connection", None)
+            buffers: dict[LwdConnectionId, torch.Tensor] | None = getattr(
+                self, "_lwd_harvest_pinned_by_connection", None
+            )
             if buffers is None:
-                buffers = self._lwd_harvest_pinned_by_connection = {}
+                self._lwd_harvest_pinned_by_connection: dict[
+                    LwdConnectionId, torch.Tensor
+                ] = {}
+                buffers = self._lwd_harvest_pinned_by_connection
             buf = buffers.get(connection)
             if buf is None or buf.numel() < n_meta:
                 buf = buffers[connection] = torch.empty(
@@ -1189,7 +1194,6 @@ class WorkerProc:
         stream = getattr(self, "_lwd_harvest_stream", None)
         if stream is None:
             stream = self._lwd_harvest_stream = torch.npu.Stream()
-        started = time.monotonic()
         with torch.npu.stream(stream):
             for _, buf, meta_dev, _, _, _, _, _, ready_event in copies:
                 stream.wait_event(ready_event)
@@ -1221,12 +1225,6 @@ class WorkerProc:
                 seqno,
                 connection,
             )
-        lwd_logger.info(
-            "[Lwd][perf] meta-harvest edges=%d dur=%.2fms ts=%.3f",
-            len(copies),
-            (time.monotonic() - started) * 1000,
-            time.monotonic(),
-        )
         return harvested
 
     def handle_output(self, output: Any):

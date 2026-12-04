@@ -120,7 +120,6 @@ class LwdCloudScheduler(LwdBaseScheduler):
             out = self._lwd_schedule(decode_ids)
         if windows:
             self._lwd_verify_w2(out, windows, decode_exact)
-            self._lwd_warn_under_scheduled(out, windows)
         self._lwd_attach_request_metadata(out)
         self._lwd_attach_abort_notice(out)
         return out
@@ -343,23 +342,6 @@ class LwdCloudScheduler(LwdBaseScheduler):
                     f"window={window.num_rows}, recv_rows={recv_rows}, "
                     f"lookahead={lookahead}, decode_exact={decode_exact}"
                 )
-
-    @staticmethod
-    def _lwd_warn_under_scheduled(
-        out: SchedulerOutput, windows: list[_LwdPrefillWindow]
-    ) -> None:
-        requested = sum(window.num_rows for window in windows)
-        scheduled = sum(
-            out.num_scheduled_tokens.get(window.request.request_id, 0)
-            for window in windows
-        )
-        if scheduled < requested:
-            lwd_logger.warning(
-                "[cloud-sched] native under-scheduled prefill=%d < windows=%d; "
-                "the remainder is retried next step",
-                scheduled,
-                requested,
-            )
 
     def _lwd_attach_request_metadata(self, out: SchedulerOutput) -> None:
         """Hand the whole-request values the edge announced to the runner."""
