@@ -917,8 +917,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def _lwd_handle_request_notify(self, notify: LwdRequestNotify) -> None:
         request_id = notify.request_id
         self._lwd_ledger.prompt_lens[request_id] = notify.num_prompt_tokens
-        if notify.prefix_nonce:
-            self._lwd_ledger.request_nonces[request_id] = notify.prefix_nonce
+        # Zero is a real generation nonce, not an absent value. Always replace
+        # the previous generation before any ERROR/abort path reads the ledger.
+        self._lwd_ledger.request_nonces[request_id] = notify.prefix_nonce
         request = self._lwd_build_request(notify)
         if request.use_structured_output:
             # This path constructs Request directly and therefore bypasses
@@ -949,11 +950,16 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         retired = ledger.retired_nonces.get(request_id)
         if request_id in ledger.retired_req_ids and retired == notify.prefix_nonce:
             return
-        if (
-            ledger.request_nonces.get(request_id) is None
-            and retired is None
-            and notify.prefix_nonce != 0
-        ):
+        current = ledger.request_nonces.get(request_id)
+        if current is not None and notify.prefix_nonce != current:
+            lwd_logger.warning(
+                "[LWD][cloud] ignore stale abort for req=%s nonce=%d current=%d",
+                request_id,
+                notify.prefix_nonce,
+                current,
+            )
+            return
+        if current is None and retired is None and notify.prefix_nonce != 0:
             lwd_logger.warning(
                 "[LWD][cloud] ignore abort for unknown generation req=%s nonce=%d",
                 request_id,
