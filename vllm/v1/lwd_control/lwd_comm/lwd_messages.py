@@ -365,7 +365,7 @@ def _lwd_decode_extra(part: LwdMessage | LwdRangeItem) -> dict[str, Any]:
     for name, raw in fields.items():
         decoder = known_fields.get(name) if known_fields is not None else None
         if decoder is None:
-            lwd_logger.error(
+            lwd_logger.warning(
                 "[comm] %s.extra: unknown field %r; skipped", type(part).__name__, name
             )
             continue
@@ -423,6 +423,12 @@ def lwd_decode_cloud_to_edge(
 ) -> tuple[LwdCloudToEdgeMessage, LwdExtra]:
     """Decode an edge-bound message and its extra."""
     message = _LWD_CLOUD_TO_EDGE_DECODER.decode(data)
-    extra = LwdExtra(**_lwd_decode_extra(message))
+    values = _lwd_decode_extra(message)
+    for name in _LWD_EXTRA_FIELDS.get(type(message), {}):
+        if name not in values:
+            raise msgspec.ValidationError(
+                f"Missing LWD {type(message).__name__}.extra field {name!r}"
+            )
+    extra = LwdExtra(**values)
     message.extra = None
     return message, extra
