@@ -649,7 +649,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         if (
             request_type == EngineCoreRequestType.WAKEUP
             and isinstance(request, tuple)
-            and len(request) == 3
+            and len(request) == len((LwdPeer, LwdEdgeToCloudMessage, LwdExtra))
             and isinstance(request[0], LwdPeer)
         ):
             peer, msg, extra = request
