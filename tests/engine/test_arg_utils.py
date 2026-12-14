@@ -61,6 +61,18 @@ def test_lwd_edge_startup_rejects_unsupported_settings(
         )
 
 
+def test_lwd_edge_startup_reports_both_unsupported_settings() -> None:
+    with pytest.raises(ValueError) as exc_info:
+        EngineArgs._validate_lwd_edge_startup_config(
+            CompilationConfig(cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY),
+            LoadConfig(model_loader_extra_config={"enable_multithread_load": True}),
+        )
+
+    message = str(exc_info.value)
+    assert "cudagraph_mode=FULL_DECODE_ONLY" in message
+    assert "enable_multithread_load=True" in message
+
+
 @pytest.mark.parametrize(
     "extra_config", [{"num_threads": 128}, {"enable_multithread_load": False}]
 )

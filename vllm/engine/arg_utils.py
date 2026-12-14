@@ -2943,9 +2943,10 @@ class EngineArgs:
     def _validate_lwd_edge_startup_config(
         compilation_config: CompilationConfig, load_config: LoadConfig
     ) -> None:
+        errors: list[str] = []
         cudagraph_mode = compilation_config.cudagraph_mode
         if cudagraph_mode != CUDAGraphMode.NONE:
-            raise ValueError(
+            errors.append(
                 "[LWD] Graph capture is not supported on the edge "
                 f"(cudagraph_mode={cudagraph_mode}). "
                 "Set cudagraph_mode to NONE in --compilation-config."
@@ -2955,12 +2956,15 @@ class EngineArgs:
         if isinstance(extra_config, dict):
             enable_multithread_load = extra_config.get("enable_multithread_load", False)
             if enable_multithread_load is not False:
-                raise ValueError(
+                errors.append(
                     "[LWD] Multithreaded weight loading is not supported on the edge "
                     f"(enable_multithread_load={enable_multithread_load!r}). "
                     "Omit it or set it to false in "
                     "--model-loader-extra-config."
                 )
+
+        if errors:
+            raise ValueError("\n".join(errors))
 
     def _check_feature_supported(self):
         """Raise an error if the feature is not supported."""
