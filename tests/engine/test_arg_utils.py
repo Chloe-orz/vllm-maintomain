@@ -13,9 +13,11 @@ from vllm.config import (
     AttentionConfig,
     CacheConfig,
     CompilationConfig,
+    LoadConfig,
     ModelConfig,
     config,
 )
+from vllm.config.compilation import CUDAGraphMode
 from vllm.engine.arg_utils import (
     EngineArgs,
     _expand_json_human_readable_numbers,
@@ -30,6 +32,47 @@ from vllm.engine.arg_utils import (
     parse_type,
 )
 from vllm.utils.argparse_utils import FlexibleArgumentParser
+
+
+@pytest.mark.parametrize(
+    ("cudagraph_mode", "extra_config", "message"),
+    [
+        (
+            CUDAGraphMode.FULL_DECODE_ONLY,
+            {},
+            "Graph capture is not supported on the edge"
+            ".*cudagraph_mode=FULL_DECODE_ONLY",
+        ),
+        (
+            CUDAGraphMode.NONE,
+            {"enable_multithread_load": True},
+            "Multithreaded weight loading is not supported on the edge"
+            ".*enable_multithread_load=True",
+        ),
+    ],
+)
+def test_lwd_edge_startup_rejects_unsupported_settings(
+    cudagraph_mode: CUDAGraphMode, extra_config: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        EngineArgs._validate_lwd_edge_startup_config(
+            CompilationConfig(cudagraph_mode=cudagraph_mode),
+            LoadConfig(model_loader_extra_config=extra_config),
+        )
+
+
+@pytest.mark.parametrize(
+    "extra_config", [{"num_threads": 128}, {"enable_multithread_load": False}]
+)
+def test_lwd_edge_startup_preserves_config_with_multithreading_off(
+    extra_config: dict[str, object],
+) -> None:
+    load_config = LoadConfig(model_loader_extra_config=extra_config)
+    original = load_config.model_loader_extra_config.copy()
+    EngineArgs._validate_lwd_edge_startup_config(
+        CompilationConfig(cudagraph_mode=CUDAGraphMode.NONE), load_config
+    )
+    assert load_config.model_loader_extra_config == original
 
 
 @pytest.mark.parametrize(
