@@ -98,6 +98,16 @@ class LwdCloudScheduler(LwdBaseScheduler):
         self._lwd_prefill_lookahead_tokens = (
             self.vllm_config.num_prefill_lookahead_tokens
         )
+        text_config = self.vllm_config.model_config.hf_text_config
+        self._lwd_split_kpool_prefix = (
+            self._lwd_prefix_enabled
+            and self.need_mamba_block_aligned_split
+            and self.scheduler_config.enable_chunked_prefill
+            and not self.prefix_replay_tokens
+            and self.kv_cache_manager.coordinator.num_reprefillable_tokens == 0
+            and getattr(text_config, "index_topk", None) is not None
+            and (getattr(text_config, "index_kpool", None) or 0) > 1
+        )
         self.pending_c2e: list[LwdC2eNotify] = []
         self._lwd_prefill_group_cursor = 0
         self.lwd_finished_records: dict[str, tuple[int, int | None, int]] = {}
@@ -293,6 +303,26 @@ class LwdCloudScheduler(LwdBaseScheduler):
         if request is not None:
             request.lwd_resume_cap_tokens = pending.hit_tokens  # type: ignore[attr-defined]
 
+    def _lwd_prefill_limit(self, request: Request, start: int, room: int) -> int:
+        """Budget a sparse KDA checkpoint before packing the next request."""
+        if not getattr(self, "_lwd_split_kpool_prefix", False):
+            return room
+        # Native admission populates the request only after window selection.
+        # On continuation the reservation has already been released.
+        reservations = self.lwd_prefix_reservations
+        if request.num_computed_tokens == 0:
+            if reservations is None or not reservations.has(request.request_id):
+                return room
+            _, _, boundary = reservations.snapshot(request)
+        else:
+            boundary = request.shared_prefix_boundary
+        if (
+            start < boundary < request.num_prompt_tokens
+            and boundary % self.block_size == 0
+        ):
+            return min(room, boundary - start)
+        return room
+
     def _lwd_collect_prefill_windows(self, room: int) -> list[_LwdPrefillWindow]:
         windows: list[_LwdPrefillWindow] = []
         reservations = getattr(self, "lwd_prefix_reservations", None)
@@ -337,8 +367,9 @@ class LwdCloudScheduler(LwdBaseScheduler):
             arrived = recv_rows - start
             if arrived <= 0:
                 continue
-            num_rows = min(arrived, room)
-            if num_rows < room and recv_rows < request.num_prompt_tokens:
+            limit = self._lwd_prefill_limit(request, start, room)
+            num_rows = min(arrived, limit)
+            if num_rows < limit and recv_rows < request.num_prompt_tokens:
                 continue
             lookahead = getattr(self, "_lwd_prefill_lookahead_tokens", 0)
             if (
