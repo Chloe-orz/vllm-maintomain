@@ -15,6 +15,7 @@ from vllm.config import (
     CompilationConfig,
     LoadConfig,
     ModelConfig,
+    SpeculativeConfig,
     config,
 )
 from vllm.config.compilation import CUDAGraphMode
@@ -58,19 +59,34 @@ def test_lwd_edge_startup_rejects_unsupported_settings(
         EngineArgs._validate_lwd_edge_startup_config(
             CompilationConfig(cudagraph_mode=cudagraph_mode),
             LoadConfig(model_loader_extra_config=extra_config),
+            None,
         )
 
 
-def test_lwd_edge_startup_reports_both_unsupported_settings() -> None:
+def test_lwd_edge_startup_rejects_speculative_decoding() -> None:
+    with pytest.raises(
+        ValueError,
+        match="Speculative decoding is not supported on the edge.*method=ngram",
+    ):
+        EngineArgs._validate_lwd_edge_startup_config(
+            CompilationConfig(cudagraph_mode=CUDAGraphMode.NONE),
+            LoadConfig(),
+            SpeculativeConfig(method="ngram", num_speculative_tokens=1),
+        )
+
+
+def test_lwd_edge_startup_reports_all_unsupported_settings() -> None:
     with pytest.raises(ValueError) as exc_info:
         EngineArgs._validate_lwd_edge_startup_config(
             CompilationConfig(cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY),
             LoadConfig(model_loader_extra_config={"enable_multithread_load": True}),
+            SpeculativeConfig(method="ngram", num_speculative_tokens=1),
         )
 
     message = str(exc_info.value)
     assert "cudagraph_mode=FULL_DECODE_ONLY" in message
     assert "enable_multithread_load=True" in message
+    assert "Speculative decoding is not supported on the edge (method=ngram)" in message
 
 
 @pytest.mark.parametrize(
@@ -82,7 +98,7 @@ def test_lwd_edge_startup_preserves_config_with_multithreading_off(
     load_config = LoadConfig(model_loader_extra_config=extra_config)
     original = load_config.model_loader_extra_config.copy()
     EngineArgs._validate_lwd_edge_startup_config(
-        CompilationConfig(cudagraph_mode=CUDAGraphMode.NONE), load_config
+        CompilationConfig(cudagraph_mode=CUDAGraphMode.NONE), load_config, None
     )
     assert load_config.model_loader_extra_config == original
 

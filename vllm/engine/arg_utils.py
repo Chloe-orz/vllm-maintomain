@@ -2934,14 +2934,16 @@ class EngineArgs:
         # VllmConfig construction is where the effective graph mode is resolved.
         if lwd_config is not None and lwd_config.role == "edge":
             self._validate_lwd_edge_startup_config(
-                config.compilation_config, config.load_config
+                config.compilation_config, config.load_config, config.speculative_config
             )
 
         return config
 
     @staticmethod
     def _validate_lwd_edge_startup_config(
-        compilation_config: CompilationConfig, load_config: LoadConfig
+        compilation_config: CompilationConfig,
+        load_config: LoadConfig,
+        speculative_config: SpeculativeConfig | None,
     ) -> None:
         errors: list[str] = []
         cudagraph_mode = compilation_config.cudagraph_mode
@@ -2962,6 +2964,13 @@ class EngineArgs:
                     "Omit it or set it to false in "
                     "--model-loader-extra-config."
                 )
+
+        if speculative_config is not None:
+            errors.append(
+                "[LWD] Speculative decoding is not supported on the edge "
+                f"(method={speculative_config.method}). "
+                "Omit --speculative-config and --spec-* options."
+            )
 
         if errors:
             raise ValueError("\n".join(errors))
