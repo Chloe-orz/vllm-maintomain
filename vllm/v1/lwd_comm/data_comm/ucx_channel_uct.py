@@ -178,6 +178,8 @@ class LwdUcxConfig:
     dev_name: str = ""
     tl_name: str = "rc_verbs"
     pool_staging: bool = False
+    # Only for streams whose tags never repeat within a peer session.
+    retain_early_on_reconnect: bool = False
 
 
 # --------------------------------------------------------------------- #
@@ -393,6 +395,7 @@ class LwdUcxChannel:
         self._hs_timeout_s = max(1.0, float(c.hs_timeout_s))
         self._token = int(c.token)
         self._early_max = c.early_max or self._n_blocks
+        self._retain_early_on_reconnect = c.retain_early_on_reconnect
         self._pool_staging = bool(c.pool_staging)
         self._name = name or "ucx-chan"
         self._role = ""
@@ -1099,8 +1102,16 @@ class LwdUcxChannel:
                 old.close()
             if not self._pool_staging:
                 self._pool.reset()
-            self._early.clear()
-            self._early_count = 0
+            # An early frame is an owned byte copy, already acknowledged.
+            # A delayed control hint still needs it after a link replacement.
+            # A new peer session can reuse tags and must start empty.
+            if (
+                not self._retain_early_on_reconnect
+                or not self._peer_session
+                or self._peer_session != link.peer_session
+            ):
+                self._early.clear()
+                self._early_count = 0
             self._link = link
             self._ep_err = None
             self._broken = False
@@ -1462,8 +1473,11 @@ class LwdUcxChannel:
                     op._finish(error=error)
         self._expects.clear()
         self._expects_t0 = 0.0
-        self._early.clear()
-        self._early_count = 0
+        # Defer the session check until the next handshake. Posted receives
+        # still fail above, and close() always frees the parked copies.
+        if not self._retain_early_on_reconnect:
+            self._early.clear()
+            self._early_count = 0
         self._slot_last.clear()
         self._slot_acked.clear()
         self._broken_event.set()

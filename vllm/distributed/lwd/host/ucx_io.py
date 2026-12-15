@@ -154,6 +154,13 @@ class LwdBaseUcxChannelIo:
             block_mb=self._block_bytes >> 20,
             n_blocks=BLOCKS_PER_CHANNEL,
             early_max=_EARLY_MAX,
+            # Cloud UP seqnos are unique for the lifetime of the edge process.
+            retain_early_on_reconnect=(
+                _is_up
+                and config.serve
+                and config.op == "recv"
+                and config.transport_mode == "embedded"
+            ),
             hs_timeout_s=_HS_TIMEOUT_S,
             token=config.token,
             # Send-only link: pool blocks are not attached to the
