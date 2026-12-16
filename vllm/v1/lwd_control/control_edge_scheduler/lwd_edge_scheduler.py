@@ -116,9 +116,27 @@ def _lwd_first_connection(
     )
 
 
+def _lwd_route_order(
+    connections: tuple[LwdConnectionId, ...],
+    edge_id: int,
+    last: LwdConnectionId | None,
+) -> tuple[LwdConnectionId, ...]:
+    """Rotate one logical edge's routes without consuming an admission."""
+    routes = tuple(cid for cid in connections if cid.edge_id == edge_id)
+    if last is None:
+        start = _lwd_first_connection(routes, edge_id)
+    else:
+        # Runtime additions can shift indices in the sorted connection list.
+        start = routes.index(last) + 1
+    return routes[start:] + routes[:start]
+
+
 class LwdEdgeScheduler(LwdBaseScheduler):
     """Per-cloud-DP routing/gating + chunked prefill scheduling +
     control-plane egress (RangeNotify/seqno)."""
+
+    # The engine replaces this immutable snapshot on each liveness change.
+    _lwd_silent_routes: frozenset[LwdConnectionId] = frozenset()
 
     def __init__(self, *args, **kwargs) -> None:
         original_config = args[0] if args else kwargs["vllm_config"]
@@ -148,11 +166,6 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         self._lwd_edge_share = lwd_config.topology.deployment.scene == "edge_share"
         connections = tuple(sorted(c.connection_id for c in lwd_config.connections))
         self._lwd_connections = connections
-        # Liveness verdict of the engine's sweep (frozen snapshot,
-        # atomically swapped in via lwd_update_silent_routes): a route the
-        # sweep declared dead stays out of the routing candidates while
-        # its siblings are alive.
-        self._lwd_silent_routes: frozenset[LwdConnectionId] = frozenset()
         self._lwd_accounts: dict[LwdConnectionId, LwdCloudDpAccount] = {
             connection_id: LwdCloudDpAccount(connection_id)
             for connection_id in connections
@@ -165,9 +178,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         self._lwd_last_engine = (
             _lwd_first_connection(connections, lwd_config.instance_id) - 1
         )
-        """Round-robin anchor shared by routing and engine picking; advanced
-        only by the step that serves a connection, never by a liveness
-        query."""
+        """EMBED dispatch cursor. Only advance it when serving a connection."""
         # max_num_seqs is one cloud DP's seat count (the handshake rejects a
         # mismatch), so the edge serves that many per connection and this
         # product is the concurrency the deployment actually offers.
@@ -268,32 +279,12 @@ class LwdEdgeScheduler(LwdBaseScheduler):
     ) -> LwdConnectionId:
         """Select a probe winner without pinning or charging an account."""
         edge_id = self._lwd_edge_id_of(request)
-        candidates = {
-            connection_id: self._lwd_accounts[connection_id]
-            for connection_id in self._lwd_connections
-            if connection_id.edge_id == edge_id
-        }
-        if hits:
-            best_hit = max(hits.values())
-            candidates = {
-                connection_id: account
-                for connection_id, account in candidates.items()
-                if hits.get(connection_id) == best_hit
-            }
-        if not candidates:
-            raise RuntimeError(f"[LWD] no probe target for edge_id={edge_id}")
-        best = min(
-            candidates.values(),
-            key=lambda account: (
-                (
-                    self._lwd_connections.index(account.connection_id)
-                    - self._lwd_last_engine
-                    - 1
-                )
-                % len(self._lwd_connections),
-            ),
-        )
-        return best.connection_id
+        last = getattr(self, "_lwd_last_routed", {}).get(edge_id)
+        best_hit = max(hits.values(), default=0)
+        for connection_id in _lwd_route_order(self._lwd_connections, edge_id, last):
+            if not hits or hits.get(connection_id) == best_hit:
+                return connection_id
+        raise RuntimeError(f"[LWD] no probe target for edge_id={edge_id}")
 
     def _lwd_route_request(
         self, request_id: str, edge_id: int, preferred: LwdConnectionId | None = None
@@ -303,12 +294,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         edge_share engine would otherwise balance every logical edge's
         request across every cloud); a healthy preferred route wins when
         supplied, otherwise ordered round-robin decides."""
-        accounts = self._lwd_accounts
-        candidates = {
-            connection_id: accounts[connection_id]
-            for connection_id in self._lwd_connections
-            if connection_id.edge_id == edge_id
-        }
+        # Multiple admissions can precede the first READY, and one request
+        # can dispatch many chunks. Only pinning a route consumes a turn.
+        if not hasattr(self, "_lwd_last_routed"):
+            self._lwd_last_routed: dict[int, LwdConnectionId] = {}
+        candidates = _lwd_route_order(
+            self._lwd_connections, edge_id, self._lwd_last_routed.get(edge_id)
+        )
         if not candidates:
             raise RuntimeError(
                 f"[LWD] no cloud connection for edge_id={edge_id} "
@@ -322,13 +314,12 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         # the fully-silent case at admission, so this covers only the
         # admit/route race, and the transfer containment owns whatever
         # still slips through.
-        healthy = {
-            connection_id: account
-            for connection_id, account in candidates.items()
-            if connection_id not in self._lwd_silent_routes
-        }
-        if healthy:
-            candidates = healthy
+        if self._lwd_silent_routes:
+            healthy = tuple(
+                cid for cid in candidates if cid not in self._lwd_silent_routes
+            )
+            if healthy:
+                candidates = healthy
         if preferred is not None and preferred not in candidates:
             # The probe produced a preference the router cannot honor: the
             # connection is not a serviceable routing candidate (data-plane
@@ -342,27 +333,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 preferred,
                 edge_id,
                 request_id,
-                [cid for cid in candidates],
+                list(candidates),
                 sorted(self._lwd_silent_routes),
             )
-        if preferred is not None and preferred in candidates:
-            best = candidates[preferred]
-        elif len(candidates) == 1:
-            best = next(iter(candidates.values()))
-        else:
-            best = min(
-                candidates.values(),
-                key=lambda account: (
-                    (
-                        self._lwd_connections.index(account.connection_id)
-                        - self._lwd_last_engine
-                        - 1
-                    )
-                    % len(self._lwd_connections),
-                ),
-            )
-        connection_id = best.connection_id
+            preferred = None
+        connection_id = preferred if preferred is not None else candidates[0]
         self._lwd_route[request_id] = connection_id
+        self._lwd_last_routed[edge_id] = connection_id
         lwd_logger.info(
             "[edge-route] req=%s edge=%d -> %s",
             request_id,
