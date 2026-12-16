@@ -30,6 +30,7 @@ from vllm.v1.core.sched.output import (
     SchedulerOutput,
 )
 from vllm.v1.core.sched.scheduler import Scheduler as _NativeScheduler
+from vllm.v1.core.single_type_kv_cache_manager import MambaManager
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_prefix_cache import (
     LwdPrefixReservations,
     prefix_start,
@@ -98,6 +99,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
         self._lwd_prefill_lookahead_tokens = (
             self.vllm_config.num_prefill_lookahead_tokens
         )
+        self._lwd_kda_group_ids = self._lwd_sparse_checkpoint_groups()
         self.pending_c2e: list[LwdC2eNotify] = []
         self._lwd_prefill_group_cursor = 0
         self.lwd_finished_records: dict[str, tuple[int, int | None, int]] = {}
@@ -109,6 +111,30 @@ class LwdCloudScheduler(LwdBaseScheduler):
         self.lwd_prefix_reservations: LwdPrefixReservations | None = None
         self.lwd_refill_sender: Callable[[str, int, int, int], None] | None = None
         lwd_logger.info("[cloud-sched] arrival-driven prefill/decode scheduling")
+
+    def _lwd_sparse_checkpoint_groups(self) -> list[int]:
+        """Identify the align-mode states skipped by sparse index-kpool prefill."""
+        if (
+            not self._lwd_prefix_enabled
+            or not self.need_mamba_block_aligned_split
+            or not self.scheduler_config.enable_chunked_prefill
+            or self.prefix_replay_tokens
+            or self.kv_cache_manager.coordinator.num_reprefillable_tokens
+        ):
+            return []
+        model = self.vllm_config.model_config
+        if not any(
+            getattr(config, "index_topk", None) is not None
+            and (getattr(config, "index_kpool", None) or 0) > 1
+            for config in (model.hf_text_config, model.hf_config)
+        ):
+            return []
+        return [
+            manager.kv_cache_group_id
+            for manager in self.kv_cache_manager.coordinator.single_type_managers
+            if isinstance(manager, MambaManager)
+            and manager.kv_cache_spec.prefix_cacheable
+        ]
 
     def has_requests(self) -> bool:
         """Keep the engine alive until an abort-only worker notice is sent."""
@@ -293,6 +319,39 @@ class LwdCloudScheduler(LwdBaseScheduler):
         if request is not None:
             request.lwd_resume_cap_tokens = pending.hit_tokens  # type: ignore[attr-defined]
 
+    def _lwd_plan_sparse_checkpoint(
+        self, windows: list[_LwdPrefillWindow], reservations: LwdPrefixReservations
+    ) -> None:
+        """Shorten at most one already runnable window on this DP."""
+        for index, window in enumerate(windows):
+            request = window.request
+            if request.num_computed_tokens:
+                boundary = request.shared_prefix_boundary
+            elif reservations.has(request.request_id):
+                _, _, boundary = reservations.snapshot(request)
+            else:
+                continue
+            # Sparse index-kpool already stops at the last full prompt block.
+            if (
+                not window.start < boundary < window.start + window.num_rows
+                or boundary % self.block_size
+                or boundary + self.block_size > request.num_prompt_tokens
+            ):
+                continue
+
+            # Several requests can freeze the same miss before one of them
+            # publishes the state. A live lookup only suppresses a redundant
+            # cut. Never change the hit or the UP offset negotiated at READY.
+            block_hash = request.block_hashes[boundary // self.hash_block_size - 1]
+            if self.kv_cache_manager.block_pool.get_cached_block(
+                block_hash, self._lwd_kda_group_ids
+            ):
+                continue
+            windows[index] = _LwdPrefillWindow(
+                request, boundary - window.start, window.start
+            )
+            return
+
     def _lwd_collect_prefill_windows(self, room: int) -> list[_LwdPrefillWindow]:
         windows: list[_LwdPrefillWindow] = []
         reservations = getattr(self, "lwd_prefix_reservations", None)
@@ -348,6 +407,14 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 continue
             windows.append(_LwdPrefillWindow(request, num_rows, start))
             room -= num_rows
+        # Keep arrival, lookahead and batch admission unchanged. Filling the
+        # space left by a cut could pull more cold requests into this step.
+        if (
+            windows
+            and reservations is not None
+            and getattr(self, "_lwd_kda_group_ids", None)
+        ):
+            self._lwd_plan_sparse_checkpoint(windows, reservations)
         return windows
 
     def _lwd_dispatch_windows(
