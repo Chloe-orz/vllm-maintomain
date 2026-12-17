@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Plain routing rotates on admission. Probe ties keep the dispatch order."""
+"""Plain routing rotates on admission and tied probes on activation submission."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ def _scheduler(edge_id: int) -> LwdEdgeScheduler:
     scheduler._lwd_instance_id = edge_id
     scheduler._lwd_route = {}
     scheduler._lwd_last_routed = {}
+    scheduler._lwd_last_tied_probe = {}
     scheduler.lwd_update_silent_routes(frozenset())
     return scheduler
 
@@ -47,6 +48,37 @@ def test_probe_tie_staggers_cloud_and_dp_by_edge_id() -> None:
         hits = dict.fromkeys(scheduler._lwd_connections, 0)
         winner = scheduler.lwd_select_probe_target(_request(edge_id), hits)
         assert winner == LwdConnectionId(edge_id, edge_id % 2, edge_id // 2)
+
+
+def test_tied_probes_rotate_before_either_request_is_admitted() -> None:
+    scheduler = _scheduler(0)
+    first, second, *_ = scheduler._lwd_connections
+    hits = {first: 0, second: 0}
+    request = _request(0)
+
+    assert scheduler.lwd_plan_probe_activation(request, hits) == (first, True)
+    scheduler.lwd_record_probe_tie(first)
+    assert scheduler.lwd_plan_probe_activation(request, hits) == (second, True)
+    scheduler.lwd_record_probe_tie(second)
+
+    # Activation replies arrive in reverse order before the next probe.
+    assert scheduler._lwd_route_request("b", 0, second) == second
+    assert scheduler._lwd_route_request("a", 0, first) == first
+    assert scheduler.lwd_select_probe_target(request, hits) == first
+
+
+def test_only_tied_best_hits_consume_a_turn() -> None:
+    scheduler = _scheduler(0)
+    first, lower, other, _ = scheduler._lwd_connections
+    request = _request(0)
+    tied = {first: 1920, lower: 640, other: 1920}
+    assert scheduler.lwd_plan_probe_activation(request, tied) == (first, True)
+    scheduler.lwd_record_probe_tie(first)
+
+    unique = {first: 640, other: 1920}
+    assert scheduler.lwd_plan_probe_activation(request, unique) == (other, False)
+    assert scheduler.lwd_plan_probe_activation(request, {}) == (first, False)
+    assert scheduler.lwd_plan_probe_activation(request, tied) == (other, True)
 
 
 def test_consecutive_admissions_rotate_before_first_dispatch() -> None:

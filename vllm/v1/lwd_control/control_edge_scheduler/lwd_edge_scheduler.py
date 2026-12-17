@@ -182,16 +182,17 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         }
         self._lwd_route: dict[str, LwdConnectionId] = {}
         """Request id -> full connection, pinned at admission."""
-        # Only plain routing rotates on admission. Coordinated requests keep
-        # dispatch order even when probing returns no preferred connection.
+        # Coordinated requests rotate only when submitting a tied probe winner.
+        # Admission must not replay turns when activations finish out of order.
         coordination = lwd_config.coordination
         self._lwd_last_routed: dict[int | str, LwdConnectionId] | None = (
             None if coordination is not None and coordination.enabled else {}
         )
+        self._lwd_last_tied_probe: dict[int | str, LwdConnectionId] = {}
         self._lwd_last_engine = (
             _lwd_first_connection(connections, self._lwd_instance_id) - 1
         )
-        """Dispatch order also breaks probe ties and coordinated routing ties."""
+        """Dispatch order also handles the fallback when all probes fail."""
         # max_num_seqs is one cloud DP's seat count (the handshake rejects a
         # mismatch), so the edge serves that many per connection and this
         # product is the concurrency the deployment actually offers.
@@ -333,6 +334,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         self, request: Request, hits: dict[LwdConnectionId, int]
     ) -> LwdConnectionId:
         """Select a probe winner without pinning or charging an account."""
+        target, _ = self.lwd_plan_probe_activation(request, hits)
+        return target
+
+    def lwd_plan_probe_activation(
+        self, request: Request, hits: dict[LwdConnectionId, int]
+    ) -> tuple[LwdConnectionId, bool]:
+        """Return the target and whether its activation consumes a tie turn."""
         edge_id = self._lwd_edge_id_of(request)
         candidates = {
             connection_id: self._lwd_accounts[connection_id]
@@ -346,6 +354,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 for connection_id, account in candidates.items()
                 if hits.get(connection_id) == best_hit
             }
+            if len(candidates) > 1:
+                order = _lwd_route_order(
+                    self._lwd_connections,
+                    edge_id,
+                    self._lwd_last_tied_probe.get(edge_id),
+                )
+                return next(cid for cid in order if cid in candidates), True
         if not candidates:
             raise RuntimeError(f"[LWD] no probe target for edge_id={edge_id}")
         best = min(
@@ -359,7 +374,11 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 % len(self._lwd_connections),
             ),
         )
-        return best.connection_id
+        return best.connection_id, False
+
+    def lwd_record_probe_tie(self, target: LwdConnectionId) -> None:
+        """Record a submitted activation on its logical edge."""
+        self._lwd_last_tied_probe[target.edge_id] = target
 
     def _lwd_route_request(
         self,
