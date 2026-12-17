@@ -137,9 +137,6 @@ class LwdEdgeScheduler(LwdBaseScheduler):
     """Per-cloud-DP routing/gating + chunked prefill scheduling +
     control-plane egress (RangeNotify/seqno)."""
 
-    # The engine replaces this immutable snapshot on each liveness change.
-    _lwd_silent_routes: frozenset[LwdConnectionId] = frozenset()
-
     def __init__(self, *args, **kwargs) -> None:
         original_config = args[0] if args else kwargs["vllm_config"]
         self._lwd_prefix_enabled = bool(
@@ -171,6 +168,11 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         )
         connections = tuple(sorted(c.connection_id for c in lwd_config.connections))
         self._lwd_connections = connections
+        # Liveness verdict of the engine's sweep (frozen snapshot,
+        # atomically swapped in via lwd_update_silent_routes): a route the
+        # sweep declared dead stays out of the routing candidates while
+        # its siblings are alive.
+        self._lwd_silent_routes: frozenset[LwdConnectionId] = frozenset()
         self._lwd_accounts: dict[LwdConnectionId, LwdCloudDpAccount] = {
             connection_id: LwdCloudDpAccount(connection_id)
             for connection_id in connections
@@ -180,6 +182,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         }
         self._lwd_route: dict[str, LwdConnectionId] = {}
         """Request id -> full connection, pinned at admission."""
+        # Several requests may arrive before the first READY, and one request
+        # can dispatch many chunks. Rotate once per assignment on each edge.
+        self._lwd_last_routed: dict[int | str, LwdConnectionId] = {}
         self._lwd_last_engine = (
             _lwd_first_connection(connections, self._lwd_instance_id) - 1
         )
@@ -326,7 +331,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
     ) -> LwdConnectionId:
         """Select a probe winner without pinning or charging an account."""
         edge_id = self._lwd_edge_id_of(request)
-        last = getattr(self, "_lwd_last_routed", {}).get(edge_id)
+        last = self._lwd_last_routed.get(edge_id)
         best_hit = max(hits.values(), default=0)
         for connection_id in _lwd_route_order(self._lwd_connections, edge_id, last):
             if not hits or hits.get(connection_id) == best_hit:
@@ -344,10 +349,6 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         edge_share engine would otherwise balance every logical edge's
         request across every cloud); a healthy preferred route wins when
         supplied, otherwise ordered round-robin decides."""
-        # Multiple admissions can precede the first READY, and one request
-        # can dispatch many chunks. Only pinning a route consumes a turn.
-        if not hasattr(self, "_lwd_last_routed"):
-            self._lwd_last_routed: dict[int | str, LwdConnectionId] = {}
         candidates = _lwd_route_order(
             self._lwd_connections, edge_id, self._lwd_last_routed.get(edge_id)
         )

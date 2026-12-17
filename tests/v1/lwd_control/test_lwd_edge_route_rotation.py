@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Edge routing tie-break: ties start at cloud ``edge_id % cloud_count``."""
+"""Edge routing rotates on admission and staggers the first cloud and DP."""
 
 from __future__ import annotations
 
@@ -32,6 +32,8 @@ def _scheduler(edge_id: int) -> LwdEdgeScheduler:
     scheduler._lwd_edge_share = False
     scheduler._lwd_instance_id = edge_id
     scheduler._lwd_route = {}
+    scheduler._lwd_last_routed = {}
+    scheduler.lwd_update_silent_routes(frozenset())
     return scheduler
 
 
@@ -47,8 +49,12 @@ def test_probe_tie_staggers_cloud_and_dp_by_edge_id() -> None:
         assert winner == LwdConnectionId(edge_id, edge_id % 2, edge_id // 2)
 
 
-def test_route_tie_continues_after_the_last_served_connection() -> None:
+def test_consecutive_admissions_rotate_before_first_dispatch() -> None:
     scheduler = _scheduler(1)
-    scheduler._lwd_last_engine = 1  # cloud 0, dp 1 served last
-    routed = scheduler._lwd_route_request("req", 1)
-    assert routed == LwdConnectionId(1, 1, 0)
+    first = LwdConnectionId(1, 1, 0)
+    second = LwdConnectionId(1, 1, 1)
+    assert scheduler._lwd_route_request("first", 1) == first
+    hits = {first: 0, second: 0}
+    probe_target = scheduler.lwd_select_probe_target(_request(1), hits)
+    assert scheduler._lwd_route_request("second", 1) == second
+    assert probe_target == second
