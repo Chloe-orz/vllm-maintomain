@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Edge routing rotates on admission and staggers the first cloud and DP."""
+"""Plain routing rotates on admission. Probe ties keep the dispatch order."""
 
 from __future__ import annotations
 
@@ -53,8 +53,9 @@ def test_consecutive_admissions_rotate_before_first_dispatch() -> None:
     scheduler = _scheduler(1)
     first = LwdConnectionId(1, 1, 0)
     second = LwdConnectionId(1, 1, 1)
+    preferred = LwdConnectionId(1, 0, 0)
     assert scheduler._lwd_route_request("first", 1) == first
     hits = {first: 0, second: 0}
-    probe_target = scheduler.lwd_select_probe_target(_request(1), hits)
+    assert scheduler.lwd_select_probe_target(_request(1), hits) == first
+    assert scheduler._lwd_route_request("preferred", 1, preferred) == preferred
     assert scheduler._lwd_route_request("second", 1) == second
-    assert probe_target == second
