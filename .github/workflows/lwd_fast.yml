@@ -2,7 +2,7 @@ name: LWD Fast
 
 on:
   pull_request:
-    branches: [main, releases/v0.30.0]
+    branches: [main, releases/v0.30.0, releases/v0.32.0]
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
