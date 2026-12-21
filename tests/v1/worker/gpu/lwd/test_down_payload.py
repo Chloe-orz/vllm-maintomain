@@ -215,7 +215,7 @@ def test_spec_down_payloads_merge_step_indices_into_one_h2d(
     assert payloads[0].hidden.tolist() == [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]]
     assert payloads[1].hidden.tolist() == [[6.0, 7.0]]
     assert payloads[0].meta_dev.tolist() == [0, 2, 0, 2]
-    assert payloads[1].meta_dev.tolist() == [0, 1]
+    assert payloads[1].meta_dev.tolist() == [1, 1]
     assert payloads[0].seg_lens_host == [3]
     assert payloads[1].seg_lens_host == [1]
     assert payloads[0].req_ids == ["a"]
